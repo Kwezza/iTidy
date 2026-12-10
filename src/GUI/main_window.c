@@ -65,6 +65,7 @@
 #include "DefaultTools/default_tool_backup.h"
 #include "exclude_paths_window.h"
 #include "layout_preferences.h"
+#include "layout_preferences_io.h"
 #include "layout_processor.h"
 #include "writeLog.h"
 #include "gui_utilities.h"
@@ -87,6 +88,35 @@ typedef struct ToolTypeSettings_tag {
 } ToolTypeSettings;
 
 extern ToolTypeSettings g_tooltypes;
+
+static void main_progress_status_callback(void *user_data,
+                                          const char *message)
+{
+    struct iTidyMainProgressWindow *progress_window =
+        (struct iTidyMainProgressWindow *)user_data;
+
+    itidy_main_progress_window_append_status(progress_window, message);
+    itidy_main_progress_window_handle_events(progress_window);
+}
+
+static void main_progress_heartbeat_callback(void *user_data,
+                                             const char *phase,
+                                             LONG current,
+                                             LONG total)
+{
+    itidy_main_progress_update_heartbeat(
+        (struct iTidyMainProgressWindow *)user_data,
+        phase, current, total);
+}
+
+static BOOL main_progress_checkpoint_callback(void *user_data)
+{
+    struct iTidyMainProgressWindow *progress_window =
+        (struct iTidyMainProgressWindow *)user_data;
+
+    itidy_main_progress_window_handle_events(progress_window);
+    return progress_window->cancel_requested == FALSE;
+}
 
 /*------------------------------------------------------------------------*/
 /* ReAction Library Bases                                                */
@@ -199,8 +229,12 @@ static BOOL handle_menu_selection(ULONG menu_number, struct iTidyMainWindow *win
 static BOOL handle_gadget_event(ULONG gadget_id, WORD code, struct iTidyMainWindow *win_data);
 
 /* Save/Load Preferences */
-static BOOL save_preferences_to_file(const char *filepath, const LayoutPreferences *prefs, const DefIconsExcludePaths *ep);
-static BOOL load_preferences_from_file(const char *filepath, LayoutPreferences *prefs, DefIconsExcludePaths *ep);
+static BOOL save_preferences_to_file(const char *filepath,
+                                     const LayoutPreferences *prefs,
+                                     const DefIconsExcludePaths *ep);
+static BOOL load_preferences_from_file(const char *filepath,
+                                       LayoutPreferences *prefs,
+                                       DefIconsExcludePaths *ep);
 static void sync_gui_from_preferences(struct iTidyMainWindow *win_data, const LayoutPreferences *prefs);
 static void sync_gui_to_preferences(struct iTidyMainWindow *win_data, LayoutPreferences *prefs);
 
@@ -1084,6 +1118,7 @@ BOOL handle_itidy_window_events(struct iTidyMainWindow *win_data)
 /* Save/Load Preferences Functions                                        */
 /*------------------------------------------------------------------------*/
 
+#if 0
 static BOOL save_preferences_to_file(const char *filepath, const LayoutPreferences *prefs, const DefIconsExcludePaths *ep)
 {
     BPTR file;
@@ -1322,6 +1357,21 @@ static BOOL load_preferences_from_file(const char *filepath, LayoutPreferences *
     
     log_info(LOG_GUI, "Successfully loaded preferences from: %s\n", filepath);
     return TRUE;
+}
+#endif
+
+static BOOL save_preferences_to_file(const char *filepath,
+                                     const LayoutPreferences *prefs,
+                                     const DefIconsExcludePaths *ep)
+{
+    return itidy_save_preferences_to_file(filepath, prefs, ep);
+}
+
+static BOOL load_preferences_from_file(const char *filepath,
+                                       LayoutPreferences *prefs,
+                                       DefIconsExcludePaths *ep)
+{
+    return itidy_load_preferences_from_file(filepath, prefs, ep);
 }
 
 static void sync_gui_from_preferences(struct iTidyMainWindow *win_data, const LayoutPreferences *prefs)
@@ -2571,6 +2621,10 @@ static BOOL handle_gadget_event(ULONG gadget_id, WORD code, struct iTidyMainWind
             {
                 struct iTidyMainProgressWindow progress_window;
                 LayoutPreferences *prefs = (LayoutPreferences *)GetGlobalPreferences();
+                iTidy_ProcessEnvironment environment;
+                iTidy_ProcessCallbacks callbacks;
+                iTidy_ProcessResult operation_result;
+                LayoutPreferences operation_preferences;
                 BOOL success;
                 
                 /* Update preferences from GUI state */
@@ -2639,7 +2693,31 @@ static BOOL handle_gadget_event(ULONG gadget_id, WORD code, struct iTidyMainWind
                 CONSOLE_NEWLINE();
                 CONSOLE_STATUS(">>> Starting icon processing...\n");
                 CONSOLE_NEWLINE();
-                success = ProcessDirectoryWithPreferencesAndProgress(&progress_window);
+
+                operation_preferences = *prefs;
+                environment.screen_width = screenWidth;
+                environment.screen_height = screenHight;
+                environment.screen_depth = 0;
+                environment.workbench = prefsWorkbench;
+                environment.icontrol = prefsIControl;
+                environment.icon_rast_port = rastPort;
+                if (screen && screen->RastPort.BitMap)
+                    environment.screen_depth = screen->RastPort.BitMap->Depth;
+
+                callbacks.user_data = &progress_window;
+                callbacks.status = main_progress_status_callback;
+                callbacks.heartbeat = main_progress_heartbeat_callback;
+                callbacks.checkpoint = main_progress_checkpoint_callback;
+                SetCurrentProgressWindow(&progress_window);
+
+                success = itidy_process_directory_sync(
+                    operation_preferences.folder_path,
+                    &operation_preferences,
+                    GetGlobalExcludePaths(),
+                    &environment,
+                    &callbacks,
+                    &operation_result);
+                SetCurrentProgressWindow(NULL);
                 
                 /* Show result in progress window */
                 itidy_main_progress_window_append_status(&progress_window, "");
@@ -2652,6 +2730,18 @@ static BOOL handle_gadget_event(ULONG gadget_id, WORD code, struct iTidyMainWind
                         "Icon processing completed successfully!");
                     itidy_main_progress_window_append_status(&progress_window, 
                         "Note you may need to restart your Amiga to see window updates.");
+                }
+                else if (operation_result.status == ITIDY_PROCESS_CANCELLED)
+                {
+                    CONSOLE_WARNING("Icon processing was cancelled\n");
+                    itidy_main_progress_window_append_status(&progress_window,
+                        "Icon processing was cancelled");
+                }
+                else if (operation_result.status == ITIDY_PROCESS_PARTIAL)
+                {
+                    CONSOLE_WARNING("Icon processing was incomplete; changes may remain\n");
+                    itidy_main_progress_window_append_status(&progress_window,
+                        "Icon processing was incomplete; changes may remain");
                 }
                 else
                 {

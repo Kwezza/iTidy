@@ -79,6 +79,7 @@
 /*========================================================================*/
 
 #include "layout_processor.h"
+#include "itidy_path_validate.h"
 #include "layout_preferences.h"
 #include "file_directory_handling.h"
 #include "icon_management.h"
@@ -122,6 +123,72 @@ extern int g_ToolCacheCount;
 /* Global progress window context (set by ProcessDirectoryWithPreferencesAndProgress) */
 static struct iTidyMainProgressWindow *g_progressWindow = NULL;
 
+static iTidy_ProcessCallbacks g_process_callbacks;
+static BOOL g_process_callbacks_active = FALSE;
+static iTidy_ProcessResult *g_process_result = NULL;
+static BOOL g_process_cancelled = FALSE;
+
+#ifdef ITIDY_TEST_FAULTS
+static ULONG g_test_cancel_after_write = 0;
+static ULONG g_test_writes_seen = 0;
+#endif
+
+static const char *itidy_process_status_name(iTidy_ProcessStatus status)
+{
+    switch (status)
+    {
+        case ITIDY_PROCESS_SUCCESS: return "SUCCESS";
+        case ITIDY_PROCESS_FAILED: return "FAILED";
+        case ITIDY_PROCESS_PARTIAL: return "PARTIAL";
+        case ITIDY_PROCESS_CANCELLED: return "CANCELLED";
+    }
+    return "UNKNOWN";
+}
+
+static const char *itidy_committed_state_name(iTidy_CommittedState state)
+{
+    switch (state)
+    {
+        case ITIDY_COMMITTED_NONE: return "NONE";
+        case ITIDY_COMMITTED_YES: return "YES";
+        case ITIDY_COMMITTED_UNKNOWN: return "UNKNOWN";
+    }
+    return "UNKNOWN";
+}
+
+#ifdef ITIDY_TEST_FAULTS
+static void itidy_test_initialize_faults(void)
+{
+    char value[32];
+    BPTR env_file;
+
+    g_test_writes_seen = 0;
+    g_test_cancel_after_write = 0;
+    memset(value, 0, sizeof(value));
+    env_file = Open((STRPTR)"ENV:ITIDY_TEST_CANCEL_AFTER_WRITE",
+                    MODE_OLDFILE);
+    if (env_file)
+    {
+        (void)Read(env_file, (APTR)value, sizeof(value) - 1);
+        Close(env_file);
+        value[strcspn(value, "\r\n")] = '\0';
+        g_test_cancel_after_write = (ULONG)strtoul(value, NULL, 10);
+    }
+
+    memset(value, 0, sizeof(value));
+    env_file = Open((STRPTR)"ENV:ITIDY_TEST_CANCEL_BEFORE_WRITE",
+                    MODE_OLDFILE);
+    if (env_file)
+    {
+        (void)Read(env_file, (APTR)value, sizeof(value) - 1);
+        Close(env_file);
+        value[strcspn(value, "\r\n")] = '\0';
+        if (strcmp(value, "1") == 0)
+            g_process_cancelled = TRUE;
+    }
+}
+#endif
+
 /* Getter for progress window - allows icon_management.c and file_directory_handling.c
  * to update the heartbeat status without needing access to the static variable */
 struct iTidyMainProgressWindow *GetCurrentProgressWindow(void)
@@ -151,30 +218,11 @@ static struct DateStamp g_endTime;
         snprintf(_buf, sizeof(_buf), __VA_ARGS__); \
         CONSOLE_STATUS("%s\n", _buf); \
         log_info(LOG_GENERAL, "%s\n", _buf); \
-        if (g_progressWindow) { \
+        if (g_process_callbacks_active && g_process_callbacks.status) { \
+            g_process_callbacks.status(g_process_callbacks.user_data, _buf); \
+        } else if (g_progressWindow) { \
             itidy_main_progress_window_append_status(g_progressWindow, _buf); \
             itidy_main_progress_window_handle_events(g_progressWindow); \
-        } \
-    } while (0)
-
-/* Helper macro to check for user cancellation */
-#define CHECK_CANCEL() \
-    do { \
-        if (g_progressWindow && g_progressWindow->cancel_requested) { \
-            CONSOLE_STATUS("\n*** User cancelled operation ***\n"); \
-            return FALSE; \
-        } \
-    } while (0)
-
-/* Helper macro to pump events and check for cancel during long operations */
-#define PUMP_AND_CHECK_CANCEL() \
-    do { \
-        if (g_progressWindow) { \
-            itidy_main_progress_window_handle_events(g_progressWindow); \
-            if (g_progressWindow->cancel_requested) { \
-                CONSOLE_STATUS("\n*** User cancelled operation ***\n"); \
-                return FALSE; \
-            } \
         } \
     } while (0)
 
@@ -188,34 +236,421 @@ static BOOL ProcessSingleDirectory(const char *path,
 static BOOL ProcessDirectoryRecursive(const char *path, 
                                      const LayoutPreferences *prefs, 
                                      int recursion_level);
+static BOOL ProcessDirectoryWithCurrentState(void);
+
+void itidy_init_process_result(iTidy_ProcessResult *result, const char *drawer)
+{
+    if (!result)
+        return;
+
+    memset(result, 0, sizeof(*result));
+    result->status = ITIDY_PROCESS_FAILED;
+    result->committed_state = ITIDY_COMMITTED_NONE;
+    result->live_sync_status = ITIDY_LIVE_SYNC_NOT_ATTEMPTED;
+
+    if (drawer)
+    {
+        strncpy(result->drawer, drawer, sizeof(result->drawer) - 1);
+        result->drawer[sizeof(result->drawer) - 1] = '\0';
+    }
+}
+
+BOOL itidy_process_checkpoint(void)
+{
+    if (g_process_cancelled)
+        return FALSE;
+
+    if (g_process_callbacks_active && g_process_callbacks.checkpoint &&
+        !g_process_callbacks.checkpoint(g_process_callbacks.user_data))
+    {
+        g_process_cancelled = TRUE;
+        return FALSE;
+    }
+
+    if ((!g_process_callbacks_active || !g_process_callbacks.checkpoint) &&
+        g_progressWindow)
+    {
+        itidy_main_progress_window_handle_events(g_progressWindow);
+        if (g_progressWindow->cancel_requested)
+        {
+            g_process_cancelled = TRUE;
+            return FALSE;
+        }
+    }
+
+    return TRUE;
+}
+
+void itidy_process_status(const char *message)
+{
+    if (!message)
+        return;
+
+    if (g_process_callbacks_active && g_process_callbacks.status)
+        g_process_callbacks.status(g_process_callbacks.user_data, message);
+    else if (g_progressWindow)
+        itidy_main_progress_window_append_status(g_progressWindow, message);
+}
+
+void itidy_process_heartbeat(const char *phase, LONG current, LONG total)
+{
+    if (g_process_callbacks_active && g_process_callbacks.heartbeat)
+        g_process_callbacks.heartbeat(g_process_callbacks.user_data,
+                                        phase, current, total);
+    else if (g_progressWindow)
+        itidy_main_progress_update_heartbeat(g_progressWindow, phase,
+                                             current, total);
+}
+
+void itidy_process_clear_heartbeat(void)
+{
+    if (g_progressWindow)
+        itidy_main_progress_clear_heartbeat(g_progressWindow);
+}
+
+void itidy_process_record_write(iTidy_WriteOutcome outcome)
+{
+    if (!g_process_result)
+        return;
+
+    if (outcome == ITIDY_WRITE_YES)
+    {
+        g_process_result->committed_state = ITIDY_COMMITTED_YES;
+    }
+    else if (outcome == ITIDY_WRITE_UNKNOWN &&
+             g_process_result->committed_state == ITIDY_COMMITTED_NONE)
+    {
+        g_process_result->committed_state = ITIDY_COMMITTED_UNKNOWN;
+    }
+
+#ifdef ITIDY_TEST_FAULTS
+    if (outcome == ITIDY_WRITE_YES &&
+        g_test_cancel_after_write > 0 &&
+        ++g_test_writes_seen == g_test_cancel_after_write)
+    {
+        g_process_cancelled = TRUE;
+    }
+#endif
+}
+
+void itidy_process_record_icon_save(iTidy_WriteOutcome outcome)
+{
+    if (!g_process_result)
+        return;
+
+    itidy_process_record_write(outcome);
+    if (outcome == ITIDY_WRITE_YES)
+    {
+        g_process_result->icons_saved++;
+    }
+    else
+    {
+        g_process_result->icon_save_failures++;
+        g_process_result->errors++;
+    }
+}
 
 /*========================================================================*/
 /* Main Processing Function                                              */
 /*========================================================================*/
 
-BOOL ProcessDirectoryWithPreferencesAndProgress(struct iTidyMainProgressWindow *progress_window)
+static void progress_status_callback(void *user_data, const char *message)
 {
-    BOOL result;
-    
+    struct iTidyMainProgressWindow *progress_window =
+        (struct iTidyMainProgressWindow *)user_data;
+
+    itidy_main_progress_window_append_status(progress_window, message);
+    itidy_main_progress_window_handle_events(progress_window);
+}
+
+static void progress_heartbeat_callback(void *user_data,
+                                        const char *phase,
+                                        LONG current,
+                                        LONG total)
+{
+    itidy_main_progress_update_heartbeat(
+        (struct iTidyMainProgressWindow *)user_data,
+        phase, current, total);
+}
+
+static BOOL progress_checkpoint_callback(void *user_data)
+{
+    struct iTidyMainProgressWindow *progress_window =
+        (struct iTidyMainProgressWindow *)user_data;
+
+    itidy_main_progress_window_handle_events(progress_window);
+    return progress_window->cancel_requested == FALSE;
+}
+
+static void itidy_capture_process_environment(iTidy_ProcessEnvironment *environment)
+{
+    if (!environment)
+        return;
+
+    memset(environment, 0, sizeof(*environment));
+    environment->screen_width = screenWidth;
+    environment->screen_height = screenHight;
+    environment->workbench = prefsWorkbench;
+    environment->icontrol = prefsIControl;
+    environment->icon_rast_port = rastPort;
+    if (screen && screen->RastPort.BitMap)
+        environment->screen_depth = screen->RastPort.BitMap->Depth;
+}
+
+BOOL itidy_process_directory_sync(const char *drawer,
+                                  const LayoutPreferences *preferences,
+                                  const DefIconsExcludePaths *exclude_paths,
+                                  const iTidy_ProcessEnvironment *environment,
+                                  const iTidy_ProcessCallbacks *callbacks,
+                                  iTidy_ProcessResult *result)
+{
+    LayoutPreferences operation_preferences;
+    LayoutPreferences previous_preferences;
+    DefIconsExcludePaths previous_exclude_paths;
+    iTidy_ProcessEnvironment previous_environment;
+    iTidy_ProcessCallbacks previous_callbacks;
+    BOOL previous_callbacks_active;
+    iTidy_ProcessResult *previous_result;
+    BOOL previous_cancelled;
+    BOOL previous_validate_default_tools;
+    ULONG previous_folders_processed;
+    ULONG previous_icons_processed;
+    struct DateStamp previous_start_time;
+    struct DateStamp previous_end_time;
+    LogLevel previous_log_level;
+    BOOL success;
+    char validation_error[160];
+    BPTR drawer_lock;
+    struct FileInfoBlock *drawer_fib;
+
+    if (!result)
+        return FALSE;
+
+    itidy_init_process_result(result, drawer);
+
+    if (!drawer || drawer[0] == '\0' || !preferences || !exclude_paths ||
+        !environment)
+    {
+        result->errors++;
+        return FALSE;
+    }
+
+    if (environment->screen_width <= 0 ||
+        environment->screen_height <= 0 ||
+        !environment->icon_rast_port)
+    {
+        result->errors++;
+        return FALSE;
+    }
+
+    operation_preferences = *preferences;
+    if (!itidy_copy_normalized_path(
+            drawer, operation_preferences.folder_path,
+            sizeof(operation_preferences.folder_path)))
+    {
+        CONSOLE_ERROR("Target drawer path is too long\n");
+        result->errors++;
+        return FALSE;
+    }
+
+    if (!itidy_validate_processing_preferences(&operation_preferences,
+                                                exclude_paths,
+                                                validation_error,
+                                                sizeof(validation_error)))
+    {
+        CONSOLE_ERROR("Invalid processing settings: %s\n", validation_error);
+        result->errors++;
+        return FALSE;
+    }
+
+    strncpy(result->drawer, operation_preferences.folder_path,
+            sizeof(result->drawer) - 1);
+    result->drawer[sizeof(result->drawer) - 1] = '\0';
+
+    drawer_lock = Lock((STRPTR)operation_preferences.folder_path, ACCESS_READ);
+    if (!drawer_lock)
+    {
+        CONSOLE_ERROR("Unable to access target drawer: %s\n",
+                      operation_preferences.folder_path);
+        result->errors++;
+        return FALSE;
+    }
+
+    drawer_fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+    if (!drawer_fib)
+    {
+        UnLock(drawer_lock);
+        CONSOLE_ERROR("Unable to inspect target drawer: %s\n",
+                      operation_preferences.folder_path);
+        result->errors++;
+        return FALSE;
+    }
+
+    if (!Examine(drawer_lock, drawer_fib) ||
+        drawer_fib->fib_DirEntryType <= 0)
+    {
+        FreeDosObject(DOS_FIB, drawer_fib);
+        UnLock(drawer_lock);
+        CONSOLE_ERROR("Target is not a directory: %s\n",
+                      operation_preferences.folder_path);
+        result->errors++;
+        return FALSE;
+    }
+
+    FreeDosObject(DOS_FIB, drawer_fib);
+    UnLock(drawer_lock);
+
+    previous_preferences = *(GetGlobalPreferences());
+    previous_exclude_paths = *GetGlobalExcludePaths();
+    itidy_capture_process_environment(&previous_environment);
+    previous_callbacks = g_process_callbacks;
+    previous_callbacks_active = g_process_callbacks_active;
+    previous_result = g_process_result;
+    previous_cancelled = g_process_cancelled;
+    previous_validate_default_tools = g_ValidateDefaultTools;
+    previous_folders_processed = g_foldersProcessed;
+    previous_icons_processed = g_iconsProcessed;
+    previous_start_time = g_startTime;
+    previous_end_time = g_endTime;
+    previous_log_level = get_global_log_level();
+
+    UpdateGlobalPreferences(&operation_preferences);
+    UpdateGlobalExcludePaths(exclude_paths);
+    screenWidth = environment->screen_width;
+    screenHight = environment->screen_height;
+    prefsWorkbench = environment->workbench;
+    prefsIControl = environment->icontrol;
+    rastPort = environment->icon_rast_port;
+
+    if (callbacks)
+        g_process_callbacks = *callbacks;
+    else
+        memset(&g_process_callbacks, 0, sizeof(g_process_callbacks));
+    g_process_callbacks_active = callbacks != NULL;
+    g_process_result = result;
+    g_process_cancelled = FALSE;
+#ifdef ITIDY_TEST_FAULTS
+    itidy_test_initialize_faults();
+#endif
+
+    success = ProcessDirectoryWithCurrentState();
+
+    if (g_process_cancelled)
+    {
+        result->status = ITIDY_PROCESS_CANCELLED;
+    }
+    else if (!success || result->errors > 0)
+    {
+        result->status = (result->committed_state == ITIDY_COMMITTED_YES)
+                       ? ITIDY_PROCESS_PARTIAL
+                       : ITIDY_PROCESS_FAILED;
+    }
+    else
+    {
+        result->status = ITIDY_PROCESS_SUCCESS;
+    }
+
+    log_info(LOG_GENERAL,
+             "Processing outcome: status=%s committed=%s errors=%lu "
+             "icons_saved=%lu icon_failures=%lu icons_created=%lu "
+             "warnings=%lu\n",
+             itidy_process_status_name(result->status),
+             itidy_committed_state_name(result->committed_state),
+             result->errors, result->icons_saved,
+             result->icon_save_failures, result->icons_created,
+             result->warnings);
+
+#ifdef ITIDY_TEST_FAULTS
+    {
+        char test_result[160];
+        snprintf(test_result, sizeof(test_result),
+                 "TESTRESULT status=%s committed=%s errors=%lu "
+                 "icons_saved=%lu icon_failures=%lu icons_created=%lu",
+                 itidy_process_status_name(result->status),
+                 itidy_committed_state_name(result->committed_state),
+                 result->errors, result->icons_saved,
+                 result->icon_save_failures, result->icons_created);
+        itidy_process_status(test_result);
+    }
+#endif
+
+    UpdateGlobalPreferences(&previous_preferences);
+    UpdateGlobalExcludePaths(&previous_exclude_paths);
+    screenWidth = previous_environment.screen_width;
+    screenHight = previous_environment.screen_height;
+    prefsWorkbench = previous_environment.workbench;
+    prefsIControl = previous_environment.icontrol;
+    rastPort = previous_environment.icon_rast_port;
+    g_process_callbacks = previous_callbacks;
+    g_process_callbacks_active = previous_callbacks_active;
+    g_process_result = previous_result;
+    g_process_cancelled = previous_cancelled;
+    g_foldersProcessed = previous_folders_processed;
+    g_iconsProcessed = previous_icons_processed;
+    g_startTime = previous_start_time;
+    g_endTime = previous_end_time;
+    if (previous_validate_default_tools && !g_ValidateDefaultTools)
+    {
+        if (!BuildPathSearchList())
+            log_warning(LOG_GENERAL,
+                        "Could not restore prior PATH search list\n");
+    }
+    g_ValidateDefaultTools = previous_validate_default_tools;
+    set_global_log_level(previous_log_level);
+
+    return result->status == ITIDY_PROCESS_SUCCESS;
+}
+
+BOOL ProcessDirectoryWithPreferencesAndProgress(
+    struct iTidyMainProgressWindow *progress_window)
+{
+    iTidy_ProcessEnvironment environment;
+    iTidy_ProcessCallbacks callbacks;
+    iTidy_ProcessResult result;
+    const LayoutPreferences *preferences;
+
     if (!progress_window)
     {
         CONSOLE_ERROR("Error: NULL progress window pointer\n");
         return FALSE;
     }
-    
-    /* Set global progress window pointer */
+
+    preferences = GetGlobalPreferences();
+    itidy_capture_process_environment(&environment);
+    callbacks.user_data = progress_window;
+    callbacks.status = progress_status_callback;
+    callbacks.heartbeat = progress_heartbeat_callback;
+    callbacks.checkpoint = progress_checkpoint_callback;
     g_progressWindow = progress_window;
-    
-    /* Call the main processing function */
-    result = ProcessDirectoryWithPreferences();
-    
-    /* Clear global progress window pointer */
+
+    (void)itidy_process_directory_sync(preferences->folder_path,
+                                       preferences,
+                                       GetGlobalExcludePaths(),
+                                       &environment,
+                                       &callbacks,
+                                       &result);
+
     g_progressWindow = NULL;
-    
-    return result;
+    return result.status == ITIDY_PROCESS_SUCCESS;
 }
 
 BOOL ProcessDirectoryWithPreferences(void)
+{
+    iTidy_ProcessEnvironment environment;
+    iTidy_ProcessResult result;
+    const LayoutPreferences *preferences = GetGlobalPreferences();
+
+    itidy_capture_process_environment(&environment);
+    (void)itidy_process_directory_sync(preferences->folder_path,
+                                       preferences,
+                                       GetGlobalExcludePaths(),
+                                       &environment,
+                                       NULL,
+                                       &result);
+    return result.status == ITIDY_PROCESS_SUCCESS;
+}
+
+static BOOL ProcessDirectoryWithCurrentState(void)
 {
     const LayoutPreferences *prefs;
     char sanitizedPath[512];
@@ -260,11 +695,9 @@ BOOL ProcessDirectoryWithPreferences(void)
     log_info(LOG_GENERAL, "  Performance Logging: %s (PERFLOG tooltype)\n", 
              is_performance_logging_enabled() ? "ENABLED" : "DISABLED");
     
-    /* Copy and sanitize the path from preferences */
+    /* The synchronous entry point already normalized and verified this path. */
     strncpy(sanitizedPath, prefs->folder_path, sizeof(sanitizedPath) - 1);
     sanitizedPath[sizeof(sanitizedPath) - 1] = '\0';
-    sanitizeAmigaPath(sanitizedPath);
-    
 
     /* Build PATH search list for default tool validation */
     if (prefs->validate_default_tools)
@@ -292,6 +725,8 @@ BOOL ProcessDirectoryWithPreferences(void)
         {
             log_warning(LOG_GENERAL, "Failed to build PATH search list - validation disabled for this run\n");
             g_ValidateDefaultTools = FALSE;
+            if (g_process_result)
+                g_process_result->warnings++;
         }
     }
     else
@@ -369,6 +804,8 @@ BOOL ProcessDirectoryWithPreferences(void)
             CONSOLE_WARNING("Warning: Failed to start backup session - continuing without backup\n");
             log_error(LOG_GENERAL, "ERROR: Failed to start backup session\n");
             g_backupContext = NULL;
+            if (g_process_result)
+                g_process_result->warnings++;
         }
     }
     else
@@ -390,6 +827,8 @@ BOOL ProcessDirectoryWithPreferences(void)
         iTidy_DefIconsCreationResult creation_result;
         creation_result.icons_created = 0;
         creation_result.has_visible_contents = FALSE;
+        creation_result.changed_existing = FALSE;
+        creation_result.write_outcome = ITIDY_WRITE_NONE;
         
         log_info(LOG_ICONS, "\n*** Starting DefIcons Icon Creation Phase ***\n");
         PROGRESS_STATUS("Creating missing icons using DefIcons...");
@@ -399,12 +838,16 @@ BOOL ProcessDirectoryWithPreferences(void)
         {
             log_error(LOG_ICONS, "Failed to initialize DefIcons ARexx - icon creation disabled\n");
             PROGRESS_STATUS("Warning: DefIcons not available, skipping icon creation");
+            if (g_process_result)
+                g_process_result->warnings++;
         }
         else if (!deficons_initialize_templates())
         {
             log_error(LOG_ICONS, "Failed to initialize DefIcons templates - icon creation disabled\n");
             PROGRESS_STATUS("Warning: DefIcons templates not loaded, skipping icon creation");
             deficons_cleanup_arexx();
+            if (g_process_result)
+                g_process_result->warnings++;
         }
         else
         {
@@ -430,6 +873,8 @@ BOOL ProcessDirectoryWithPreferences(void)
                 {
                     log_warning(LOG_ICONS, "Icon creation incomplete (errors occurred)\n");
                     PROGRESS_STATUS("Warning: Icon creation had errors (%lu created)", creation_result.icons_created);
+                    if (g_process_result && !g_process_cancelled)
+                        g_process_result->errors++;
                 }
             }
             else
@@ -444,7 +889,14 @@ BOOL ProcessDirectoryWithPreferences(void)
                 {
                     log_warning(LOG_ICONS, "Icon creation incomplete (errors occurred)\n");
                     PROGRESS_STATUS("Warning: Icon creation had errors (%lu created)", creation_result.icons_created);
+                    if (g_process_result && !g_process_cancelled)
+                        g_process_result->errors++;
                 }
+            }
+            if (g_process_result)
+            {
+                g_process_result->icons_created += creation_result.icons_created;
+                itidy_process_record_write(creation_result.write_outcome);
             }
             
             /* Clear the heartbeat display after icon creation finishes */
@@ -496,9 +948,12 @@ BOOL ProcessDirectoryWithPreferences(void)
 #endif
     
     /* Start processing */
-    CHECK_CANCEL();
-    
-    if (prefs->recursive_subdirs)
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        success = FALSE;
+    }
+    else if (prefs->recursive_subdirs)
     {
         success = ProcessDirectoryRecursive(sanitizedPath, prefs, 0);
     }
@@ -595,6 +1050,21 @@ BOOL ProcessDirectoryWithPreferences(void)
     /* End backup session if one was started */
     if (g_backupContext != NULL)
     {
+        if (g_process_result)
+        {
+            g_process_result->backup_folders =
+                g_backupContext->foldersBackedUp;
+            g_process_result->backup_failures =
+                g_backupContext->failedBackups;
+            g_process_result->backup_bytes =
+                g_backupContext->totalBytesArchived;
+            strncpy(g_process_result->backup_reference,
+                    g_backupContext->runDirectory,
+                    sizeof(g_process_result->backup_reference) - 1);
+            g_process_result->backup_reference[
+                sizeof(g_process_result->backup_reference) - 1] = '\0';
+        }
+
         PROGRESS_STATUS("");
         PROGRESS_STATUS("*** Finalizing backup session ***");
         CloseBackupSession(g_backupContext);
@@ -619,6 +1089,12 @@ BOOL ProcessDirectoryWithPreferences(void)
         
         g_backupContext = NULL;
     }
+
+    if (g_process_result)
+    {
+        g_process_result->folders_processed = g_foldersProcessed;
+        g_process_result->icons_processed = g_iconsProcessed;
+    }
     
     return success;
 }
@@ -633,6 +1109,9 @@ static BOOL ProcessSingleDirectory(const char *path,
     BPTR lock = 0;
     IconArray *iconArray = NULL;
     BOOL success = FALSE;
+    int save_result;
+    int resize_result;
+    iTidy_WriteOutcome resize_outcome;
     
     /* Reset logging performance stats for this folder */
     reset_log_performance_stats();
@@ -659,8 +1138,12 @@ static BOOL ProcessSingleDirectory(const char *path,
     append_to_log("==== SECTION: LOADING ICONS ====\n");
 #endif
     iconArray = CreateIconArrayFromPath(lock, path);
-    
-    CHECK_CANCEL();
+
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        goto cleanup;
+    }
     
     if (!iconArray)
     {
@@ -668,8 +1151,9 @@ static BOOL ProcessSingleDirectory(const char *path,
 #ifdef DEBUG
         append_to_log("Error creating icon array: %s\n", path);
 #endif
-        UnLock(lock);
-        return FALSE;
+        if (g_process_result)
+            g_process_result->errors++;
+        goto cleanup;
     }
     
     if (iconArray->size == 0)
@@ -683,12 +1167,26 @@ static BOOL ProcessSingleDirectory(const char *path,
         if (prefs->resizeWindows)
         {
             PROGRESS_STATUS("  Resizing to default empty folder size...");
-            resizeFolderToContents((char *)path, iconArray, prefs);
+            resize_result = resizeFolderToContents(
+                (char *)path, iconArray, prefs, &resize_outcome);
+            if (resize_result >= 0)
+            {
+                success = TRUE;
+                if (resize_result > 0)
+                    itidy_process_record_write(resize_outcome);
+            }
+            else if (g_process_result)
+            {
+                itidy_process_record_write(resize_outcome);
+                g_process_result->errors++;
+            }
         }
-        
-        FreeIconArray(iconArray);
-        UnLock(lock);
-        return TRUE;  /* Success - folder processed (even though empty) */
+        else
+        {
+            success = TRUE;
+        }
+
+        goto cleanup;
     }
     
     PROGRESS_STATUS("  Found %lu icons", (unsigned long)iconArray->size);
@@ -697,7 +1195,11 @@ static BOOL ProcessSingleDirectory(const char *path,
     g_foldersProcessed++;
     g_iconsProcessed += iconArray->size;
     
-    CHECK_CANCEL();
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        goto cleanup;
+    }
     
     /* Backup this directory if backup is enabled */
     if (g_backupContext != NULL)
@@ -711,8 +1213,15 @@ static BOOL ProcessSingleDirectory(const char *path,
         else
         {
             PROGRESS_STATUS("  Warning: Backup failed (status %d) - continuing anyway", status);
+            if (g_process_result)
+                g_process_result->warnings++;
         }
-        CHECK_CANCEL();
+
+        if (!itidy_process_checkpoint())
+        {
+            g_process_cancelled = TRUE;
+            goto cleanup;
+        }
     }
     
     /* Sort icons according to preferences */
@@ -722,12 +1231,20 @@ static BOOL ProcessSingleDirectory(const char *path,
 #endif
     
     /* Pump events before sort to register any pending Cancel clicks */
-    PUMP_AND_CHECK_CANCEL();
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        goto cleanup;
+    }
     
     SortIconArrayWithPreferences(iconArray, prefs);
     
     /* Pump events after sort to allow cancellation */
-    PUMP_AND_CHECK_CANCEL();
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        goto cleanup;
+    }
     
     /* Calculate and apply new positions based on sorted order */
 #ifdef DEBUG
@@ -788,26 +1305,51 @@ standard_layout:
     }
     
     /* Pump events after layout calculation to allow cancellation */
-    PUMP_AND_CHECK_CANCEL();
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        goto cleanup;
+    }
     
     /* Resize window if requested */
     if (prefs->resizeWindows)
     {
         PROGRESS_STATUS("  Resizing window...");
-        resizeFolderToContents((char *)path, iconArray, prefs);
+        resize_result = resizeFolderToContents(
+            (char *)path, iconArray, prefs, &resize_outcome);
+        if (resize_result > 0)
+        {
+            itidy_process_record_write(resize_outcome);
+        }
+        else if (resize_result < 0)
+        {
+            itidy_process_record_write(resize_outcome);
+            if (g_process_result)
+                g_process_result->errors++;
+        }
     }
-    
-    PUMP_AND_CHECK_CANCEL();
+
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        goto cleanup;
+    }
     
     /* Save icon positions to disk */
     PROGRESS_STATUS("  Saving icon positions...");
 #ifdef DEBUG
     append_to_log("==== SECTION: SAVING ICONS ====\n");
 #endif
-    if (saveIconsPositionsToDisk(iconArray) == 0)
+    save_result = saveIconsPositionsToDisk(iconArray);
+    if (save_result == 0)
     {
         success = TRUE;
         PROGRESS_STATUS("  Done!");
+    }
+    else if (save_result == 2)
+    {
+        g_process_cancelled = TRUE;
+        PROGRESS_STATUS("  Icon saving cancelled");
     }
     else
     {
@@ -817,9 +1359,11 @@ standard_layout:
     /* Print logging performance statistics */
     print_log_performance_stats();
     
-    /* Cleanup */
-    FreeIconArray(iconArray);
-    UnLock(lock);
+cleanup:
+    if (iconArray)
+        FreeIconArray(iconArray);
+    if (lock)
+        UnLock(lock);
     
     return success;
 }
@@ -835,7 +1379,8 @@ static BOOL ProcessDirectoryRecursive(const char *path,
     BPTR lock = 0;
     struct FileInfoBlock *fib = NULL;
     char subdir[512];
-    BOOL success = FALSE;
+    BOOL success = TRUE;
+    BOOL child_success;
     
 #ifdef DEBUG
     append_to_log("ProcessDirectoryRecursive: path='%s', level=%d\n", 
@@ -843,7 +1388,11 @@ static BOOL ProcessDirectoryRecursive(const char *path,
 #endif
     
     /* Check for user cancellation */
-    CHECK_CANCEL();
+    if (!itidy_process_checkpoint())
+    {
+        g_process_cancelled = TRUE;
+        return FALSE;
+    }
     
     /* Safety check for recursion depth */
     if (recursion_level > 50)
@@ -896,7 +1445,12 @@ static BOOL ProcessDirectoryRecursive(const char *path,
         while (ExNext(lock, fib))
         {
             /* Check for cancel between subdirectories */
-            PUMP_AND_CHECK_CANCEL();
+            if (!itidy_process_checkpoint())
+            {
+                g_process_cancelled = TRUE;
+                success = FALSE;
+                break;
+            }
 
             /* Only process directories, skip files */
             if (fib->fib_DirEntryType > 0)
@@ -938,10 +1492,30 @@ static BOOL ProcessDirectoryRecursive(const char *path,
                     iTidy_ShortenPathWithParentDir(subdir, shortened_path, 60);
                     PROGRESS_STATUS("Entering: %s", shortened_path);
                 }
-                ProcessDirectoryRecursive(subdir, prefs, recursion_level + 1);
+                child_success = ProcessDirectoryRecursive(
+                    subdir, prefs, recursion_level + 1);
+                if (!child_success)
+                {
+                    if (g_process_cancelled)
+                    {
+                        success = FALSE;
+                        break;
+                    }
+
+                    success = FALSE;
+                    if (g_process_result)
+                        g_process_result->errors++;
+                    PROGRESS_STATUS("Warning: Child drawer failed: %s",
+                                    subdir);
+                }
             }
         }
-        success = TRUE;
+    }
+    else
+    {
+        success = FALSE;
+        if (g_process_result)
+            g_process_result->errors++;
     }
     
     FreeDosObject(DOS_FIB, fib);

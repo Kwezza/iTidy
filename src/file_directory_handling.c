@@ -30,6 +30,66 @@
 
 #define MAX_DEVICE_NAME_LEN 24  // Define a maximum size for the device name buffer
 
+#ifdef ITIDY_TEST_FAULTS
+static BOOL itidy_test_icon_write_fault(const char *path,
+                                        int index,
+                                        iTidy_WriteOutcome *outcome)
+{
+    char mode[64];
+    BOOL should_fault = FALSE;
+    BPTR env_file;
+
+    memset(mode, 0, sizeof(mode));
+    env_file = Open((STRPTR)"ENV:ITIDY_TEST_ICON_WRITE_FAULT",
+                    MODE_OLDFILE);
+    if (!env_file)
+    {
+        itidy_process_status("TESTFAULT: no icon fault env");
+        return FALSE;
+    }
+    (void)Read(env_file, (APTR)mode, sizeof(mode) - 1);
+    Close(env_file);
+    mode[strcspn(mode, "\r\n")] = '\0';
+    {
+        char status[96];
+        snprintf(status, sizeof(status), "TESTFAULT: env='%s' index=%d",
+                 mode, index);
+        itidy_process_status(status);
+    }
+
+    if (index == 0 &&
+        (strcmp(mode, "BEFORE_OPEN_FIRST") == 0 ||
+         strcmp(mode, "SHORT_WRITE_FIRST") == 0))
+    {
+        should_fault = TRUE;
+    }
+    else if (index == 1 &&
+             strcmp(mode, "BEFORE_OPEN_AFTER_SAVE") == 0)
+    {
+        should_fault = TRUE;
+    }
+
+    if (!should_fault)
+        return FALSE;
+
+    *outcome = ITIDY_WRITE_NONE;
+    if (strcmp(mode, "SHORT_WRITE_FIRST") == 0)
+    {
+        BPTR test_file = Open((STRPTR)path, MODE_NEWFILE);
+        if (test_file)
+        {
+            *outcome = ITIDY_WRITE_UNKNOWN;
+            (void)Write(test_file, (APTR)"X", 1);
+            Close(test_file);
+        }
+    }
+
+    log_error(LOG_ICONS, "Injected icon write fault '%s' at index %d\n",
+              mode, index);
+    return TRUE;
+}
+#endif
+
 /* External timer base for performance measurement */
 extern struct Device* TimerBase;
 
@@ -99,6 +159,8 @@ int saveIconsPositionsToDisk(IconArray *iconArray)
     int  is_write_protected_icon, is_delete_protected_icon;
     struct timeval startTime, endTime;
     ULONG elapsedMicros, elapsedMillis;
+    int failure_count = 0;
+    BOOL cancelled = FALSE;
 
     int sanityCheckX = 0;
     int sanityCheckY = 0;
@@ -133,6 +195,8 @@ append_to_log("--------------------------------------------------------------\n"
 
         // Access the icon's full path and coordinates once to minimize array lookups
         FullIconDetails *currentIcon = &iconArray->array[i];
+        iTidy_WriteOutcome save_outcome = ITIDY_WRITE_UNKNOWN;
+        BOOL test_faulted = FALSE;
         removeInfoExtension(currentIcon->icon_full_path, fileNameNoInfo);
 
 #ifdef DEBUG
@@ -209,8 +273,13 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
                 }
                 
                 /* Save the updated DiskObject back to disk */
+#ifdef ITIDY_TEST_FAULTS
+                test_faulted = itidy_test_icon_write_fault(
+                    currentIcon->icon_full_path, i, &save_outcome);
+#endif
                 /* Use PutIconTagList for v44+ to preserve frameless attribute, otherwise use PutDiskObject */
-                if (borderStripped && prefsWorkbench.iconLibraryVersion >= 44)
+                if (!test_faulted &&
+                    borderStripped && prefsWorkbench.iconLibraryVersion >= 44)
                 {
                     /* Notify Workbench of the change - critical for persistence */
                     struct TagItem putTags[2];
@@ -222,63 +291,57 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
                     /* Use PutIconTagList to preserve the frameless attribute set by IconControl */
                     if (PutIconTagList(fileNameNoInfo, diskObject, putTags))
                     {
+                        save_outcome = ITIDY_WRITE_YES;
 #ifdef DEBUG
                         append_to_log("   Saved OK (with frameless): %s\n", fileNameNoInfo);
 #endif
                     }
-#ifdef DEBUG
-                    else
+                    else if (!test_faulted)
                     {
+#ifdef DEBUG
                         append_to_log("!! Failed to save icon with PutIconTagList: %s\n", fileNameNoInfo);
-                    }
 #endif
+                    }
                 }
-                else
+                else if (!test_faulted)
                 {
                     /* Standard save with PutDiskObject */
-                    if (!PutDiskObject(fileNameNoInfo, diskObject))
+                    if (PutDiskObject(fileNameNoInfo, diskObject))
+                    {
+                        save_outcome = ITIDY_WRITE_YES;
+#ifdef DEBUG
+                        append_to_log("   Saved OK: %s\n", fileNameNoInfo);
+#endif
+                    }
+                    else
                     {
 #ifdef DEBUG
                         append_to_log("!! Failed to save icon %s\n", fileNameNoInfo);
 #endif
                     }
-#ifdef DEBUG
-                    else
-                    {
-                        append_to_log("   Saved OK: %s\n", fileNameNoInfo);
-                    }
-#endif
                 }
             }
 
             FreeDiskObject(diskObject);
+            diskObject = NULL;
+
+            itidy_process_record_icon_save(save_outcome);
+            if (save_outcome != ITIDY_WRITE_YES)
+            {
+                failure_count++;
+            }
+
             /* Reinstate the original write and delete protection if it was modified. */
             if (is_write_protected_icon)
                 SetWriteProtection(iconArray->array[i].icon_full_path, 1);
             if (is_delete_protected_icon)
                 SetDeleteProtection(iconArray->array[i].icon_full_path, 1);
-            
-            /* Update heartbeat status for progress feedback during save */
+
+            itidy_process_heartbeat("Saving", i + 1, iconArraySize);
+            if (!itidy_process_checkpoint())
             {
-                struct iTidyMainProgressWindow *pw = GetCurrentProgressWindow();
-                if (pw != NULL)
-                {
-                    itidy_main_progress_update_heartbeat(pw, "Saving", i + 1, iconArraySize);
-                    /* Also pump events to allow cancellation */
-                    itidy_main_progress_window_handle_events(pw);
-                    
-                    /* Check if user requested cancellation */
-                    if (pw->cancel_requested)
-                    {
-                        log_warning(LOG_GENERAL, "User cancelled during icon saving at %d/%d icons\n", i + 1, iconArraySize);
-                        /* Free DiskObject if we have one open */
-                        if (diskObject != NULL)
-                        {
-                            FreeDiskObject(diskObject);
-                        }
-                        goto save_complete;  /* Skip remaining icons but do cleanup */
-                    }
-                }
+                cancelled = TRUE;
+                goto save_complete;
             }
 #ifdef DEBUG_MAX
             iconPosition = GetIconPositionFromPath(fileNameNoInfo); // get the current icon position
@@ -296,18 +359,18 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
         else
         {
             CONSOLE_ERROR("Invalid icon: %s\n", currentIcon->icon_full_path);
+            failure_count++;
+            itidy_process_record_icon_save(ITIDY_WRITE_NONE);
+
+            if (is_write_protected_icon)
+                SetWriteProtection(iconArray->array[i].icon_full_path, 1);
+            if (is_delete_protected_icon)
+                SetDeleteProtection(iconArray->array[i].icon_full_path, 1);
         }
     }
     
 save_complete:
-    /* Clear heartbeat status now that saving is complete */
-    {
-        struct iTidyMainProgressWindow *pw = GetCurrentProgressWindow();
-        if (pw != NULL)
-        {
-            itidy_main_progress_clear_heartbeat(pw);
-        }
-    }
+    itidy_process_clear_heartbeat();
     
     /* End timing - calculate elapsed time */
     if (TimerBase)
@@ -337,16 +400,22 @@ save_complete:
                elapsedMillis, elapsedMicros % 1000, iconArraySize);
     }
     
-    return 0; // Return success
+    if (cancelled)
+        return 2;
+
+    return failure_count == 0 ? 0 : 1;
 }
 
-void SaveFolderSettings(const char *folderPath, folderWindowSize *newFolderInfo, int sanityCheck)
+iTidy_WriteOutcome SaveFolderSettings(const char *folderPath,
+                                      folderWindowSize *newFolderInfo,
+                                      int sanityCheck)
 {
     char diskInfoPath[256]; // Buffer for the disk.info path
     struct DiskObject *diskObject;
     struct DrawerData *drawerData;
     int folderPathLen;
     int is_write_protected, is_delete_protected, is_write_protected_icon, is_delete_protected_icon;
+    iTidy_WriteOutcome outcome = ITIDY_WRITE_NONE;
 
     char folderPathWithInfo[512];
 
@@ -409,7 +478,7 @@ void SaveFolderSettings(const char *folderPath, folderWindowSize *newFolderInfo,
         append_to_log("Unable to load disk.info for folder: %s\n", diskInfoPath);
 #endif
 
-        return;
+        goto cleanup;
     }
 
     // Modify the dd_ViewModes and dd_Flags to set 'Show only icons' and 'Show all files'
@@ -435,6 +504,7 @@ void SaveFolderSettings(const char *folderPath, folderWindowSize *newFolderInfo,
         // Save the modified disk.info back to disk
         if (!PutDiskObject(diskInfoPath, diskObject))
         {
+            outcome = ITIDY_WRITE_UNKNOWN;
             Printf("Failed to save modified info for folder: %s\n", (ULONG)diskInfoPath);
 #ifdef DEBUG
             append_to_log("FAILED to Save folder settings for %s\n", diskInfoPath);
@@ -442,6 +512,7 @@ void SaveFolderSettings(const char *folderPath, folderWindowSize *newFolderInfo,
         }
         else
         {
+            outcome = ITIDY_WRITE_YES;
 #ifdef DEBUG
             append_to_log("Saved folder settings ok for %s\n", diskInfoPath);
 #endif
@@ -518,7 +589,10 @@ void SaveFolderSettings(const char *folderPath, folderWindowSize *newFolderInfo,
 #ifdef DEBUG_MAX
     append_to_log("Folder save completed for %s\n", folderPath);
 #endif
-    FreeDiskObject(diskObject);
+    if (diskObject)
+        FreeDiskObject(diskObject);
+
+cleanup:
     if (is_write_protected)
         SetWriteProtection(folderPath, 1);
     if (is_delete_protected)
@@ -528,6 +602,8 @@ void SaveFolderSettings(const char *folderPath, folderWindowSize *newFolderInfo,
         SetWriteProtection(folderPathWithInfo, 1);
     if (is_delete_protected_icon)
         SetDeleteProtection(folderPathWithInfo, 1);
+
+    return outcome;
 }
 
 BOOL GetFolderWindowSettings(const char *folderPath, folderWindowSize *folderInfo, UWORD *viewMode)
@@ -603,51 +679,28 @@ BOOL GetFolderWindowSettings(const char *folderPath, folderWindowSize *folderInf
 
 void sanitizeAmigaPath(char *path)
 {
-    ULONG len;
-    char *sanitizedPath;
-    int i, j;
+    int i;
+    int j;
 
-    if (!path) {
+    if (!path)
         return;
-    }
-
-    len = strlen(path) + 1; // Include null terminator
-    
-    sanitizedPath = (char *)whd_malloc(len);
-    if (!sanitizedPath) {
-        // Memory allocation failed
-        Printf("Failed to allocate memory for path sanitization\n");
-        return;
-    }
-    memset(sanitizedPath, 0, len);
 
     i = 0;
     j = 0;
     while (path[i] != '\0') {
         if (path[i] == ':') {
-            // Copy the colon
-            sanitizedPath[j++] = path[i++];
-            // Skip all following slashes
+            path[j++] = path[i++];
             while (path[i] == '/') {
                 i++;
             }
         } else if (path[i] == '/' && path[i + 1] == '/') {
-            // Skip redundant slashes
             i++;
         } else {
-            // Copy other characters
-            sanitizedPath[j++] = path[i++];
+            path[j++] = path[i++];
         }
     }
 
-    sanitizedPath[j] = '\0'; // Ensure the result is null-terminated
-
-    // VBCC MIGRATION: Use strncpy for safety
-    strncpy(path, sanitizedPath, len);
-    path[len - 1] = '\0';  // Ensure null termination
-    
-    // Copy back to the original path and free the allocated memory
-    whd_free(sanitizedPath);
+    path[j] = '\0';
 }
 
 BOOL GetWriteProtection(const char *filename)

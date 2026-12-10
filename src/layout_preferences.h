@@ -650,4 +650,15 @@ BOOL modify_deficons_exclude_path(DefIconsExcludePaths *ep, int index, const cha
  */
 void SetGlobalSkipHiddenFolders(BOOL skip);
 
+/**
+ * @brief Validate one complete processing preference snapshot.
+ *
+ * The function performs validation only. It does not normalize or apply
+ * any of the supplied values.
+ */
+BOOL itidy_validate_processing_preferences(const LayoutPreferences *prefs,
+                                            const DefIconsExcludePaths *ep,
+                                            char *error_buffer,
+                                            UWORD error_buffer_size);
+
 #endif /* LAYOUT_PREFERENCES_H */

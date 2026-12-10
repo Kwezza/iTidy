@@ -7,6 +7,7 @@
 
 #include <exec/types.h>
 #include "version_info.h"
+#include "itidy_write_outcome.h"
 
 /* Constants */
 #define ERROR_LIST_INITIAL_SIZE 10

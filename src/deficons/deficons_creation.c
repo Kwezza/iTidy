@@ -31,6 +31,7 @@
 #include "../utilities.h"
 #include "../backups/backup_session.h"
 #include "../path_utilities.h"
+#include "../layout_processor.h"
 
 /* Content-aware icon preview (Phase 3 integration) */
 #include "../icon_edit/icon_content_preview.h"
@@ -50,10 +51,8 @@
         snprintf(_buf, sizeof(_buf), __VA_ARGS__); \
         CONSOLE_STATUS("%s\n", _buf); \
         log_info(LOG_GENERAL, "%s\n", _buf); \
-        if ((pw)) { \
-            itidy_main_progress_window_append_status((pw), _buf); \
-            itidy_main_progress_window_handle_events((pw)); \
-        } \
+        itidy_process_status(_buf); \
+        (void)(pw); \
     } while (0)
 
 /* Check for user cancellation via progress window.
@@ -61,14 +60,23 @@
  * because the button click sits unprocessed in the message queue. */
 #define CREATION_CHECK_CANCEL(pw) \
     do { \
-        if ((pw)) { \
-            itidy_main_progress_window_handle_events((pw)); \
-            if ((pw)->cancel_requested) { \
-                CONSOLE_STATUS("\n*** User cancelled operation ***\n"); \
-                return FALSE; \
-            } \
+        (void)(pw); \
+        if (!itidy_process_checkpoint()) { \
+            success = FALSE; \
+            CONSOLE_STATUS("\n*** User cancelled operation ***\n"); \
+            goto creation_cancel; \
         } \
     } while (0)
+
+static void merge_write_outcome(iTidy_WriteOutcome *aggregate,
+                                iTidy_WriteOutcome outcome)
+{
+    if (outcome == ITIDY_WRITE_YES)
+        *aggregate = ITIDY_WRITE_YES;
+    else if (outcome == ITIDY_WRITE_UNKNOWN &&
+             *aggregate == ITIDY_WRITE_NONE)
+        *aggregate = ITIDY_WRITE_UNKNOWN;
+}
 
 /*========================================================================*/
 /* Icon Creation Statistics (Phase 3 tracking)                           */
@@ -349,16 +357,12 @@ BOOL deficons_folder_has_visible_contents(const char *path,
         char info_path[520];
         char type_token[64];
 
-        /* Pump events so cancel button works during this scan */
-        if (progress_window)
+        /* Pump events or service a non-GUI checkpoint. */
+        if (!itidy_process_checkpoint())
         {
-            itidy_main_progress_window_handle_events(progress_window);
-            if (progress_window->cancel_requested)
-            {
-                FreeDosObject(DOS_FIB, fib);
-                UnLock(lock);
-                return FALSE;
-            }
+            FreeDosObject(DOS_FIB, fib);
+            UnLock(lock);
+            return FALSE;
         }
 
         /* Skip directories — we only care about files here */
@@ -432,6 +436,10 @@ BOOL deficons_create_missing_icons_in_directory(
     char template_path[256];
     ULONG local_created = 0;
     BOOL local_visible = FALSE;
+    BOOL had_errors = FALSE;
+    BOOL changed_existing = FALSE;
+    iTidy_WriteOutcome write_outcome = ITIDY_WRITE_NONE;
+    iTidy_WriteOutcome copy_outcome = ITIDY_WRITE_NONE;
 
     if (!path || !prefs || !result)
     {
@@ -442,6 +450,8 @@ BOOL deficons_create_missing_icons_in_directory(
     /* Initialize result */
     result->icons_created = 0;
     result->has_visible_contents = FALSE;
+    result->changed_existing = FALSE;
+    result->write_outcome = ITIDY_WRITE_NONE;
 
     /* Check if system path — skip if exclusion enabled */
     if (deficons_is_system_path(path, prefs))
@@ -510,6 +520,7 @@ BOOL deficons_create_missing_icons_in_directory(
         if (!AddPart(fullpath, fib->fib_FileName, sizeof(fullpath)))
         {
             log_error(LOG_ICONS, "Path too long for: %s", fib->fib_FileName);
+            had_errors = TRUE;
             continue;
         }
 
@@ -567,6 +578,10 @@ BOOL deficons_create_missing_icons_in_directory(
                     /* Remove the old iTidy icon so creation proceeds normally */
                     if (DeleteFile((STRPTR)info_path))
                     {
+                        changed_existing = TRUE;
+                        merge_write_outcome(&write_outcome,
+                                            ITIDY_WRITE_YES);
+                        itidy_process_record_write(ITIDY_WRITE_YES);
                         log_info(LOG_ICONS, "Deleted iTidy icon for replacement: %s\n",
                                  fib->fib_FileName);
                         /* Fall through - icon is gone, creation loop will remake it */
@@ -684,14 +699,17 @@ BOOL deficons_create_missing_icons_in_directory(
         {
             log_warning(LOG_ICONS, "No template for type: %s (file: %s)\n",
                         type_token, fib->fib_FileName);
+            had_errors = TRUE;
             continue;
         }
 
         /* Copy template to create .info */
-        if (deficons_copy_icon_file(template_path, info_path))
+        if (deficons_copy_icon_file(template_path, info_path, &copy_outcome))
         {
             const char *category;
 
+            merge_write_outcome(&write_outcome, copy_outcome);
+            itidy_process_record_write(copy_outcome);
             local_created++;
             local_visible = TRUE;
             log_info(LOG_ICONS, "Created icon: %s -> %s\n", template_path, info_path);
@@ -778,23 +796,31 @@ BOOL deficons_create_missing_icons_in_directory(
         }
         else
         {
+            merge_write_outcome(&write_outcome, copy_outcome);
+            itidy_process_record_write(copy_outcome);
             log_error(LOG_ICONS, "Failed to copy icon template: %s -> %s\n",
                       template_path, info_path);
+            had_errors = TRUE;
         }
     }
 
-    success = TRUE;
+    success = !had_errors;
+
+creation_cancel:
     result->icons_created = local_created;
     result->has_visible_contents = local_visible;
+    result->changed_existing = changed_existing;
+    result->write_outcome = write_outcome;
 
     if (local_created > 0)
     {
         log_info(LOG_ICONS, "Created %lu icon(s) in: %s\n", local_created, path);
     }
 
-    /* Cleanup */
-    FreeDosObject(DOS_FIB, fib);
-    UnLock(lock);
+    if (fib)
+        FreeDosObject(DOS_FIB, fib);
+    if (lock)
+        UnLock(lock);
 
     return success;
 }
@@ -815,6 +841,8 @@ BOOL deficons_create_missing_icons_recursive(
     struct FileInfoBlock *fib = NULL;
     char subdir[512];
     iTidy_DefIconsCreationResult folder_result;
+    BOOL success = TRUE;
+    BOOL call_success;
 
     if (!path || !prefs || !result)
     {
@@ -825,6 +853,8 @@ BOOL deficons_create_missing_icons_recursive(
     /* Initialize result */
     result->icons_created = 0;
     result->has_visible_contents = FALSE;
+    result->changed_existing = FALSE;
+    result->write_outcome = ITIDY_WRITE_NONE;
 
     /* Recursion depth check */
     if (recursion_level > 100)
@@ -848,18 +878,26 @@ BOOL deficons_create_missing_icons_recursive(
 
     folder_result.icons_created = 0;
     folder_result.has_visible_contents = FALSE;
+    folder_result.changed_existing = FALSE;
+    folder_result.write_outcome = ITIDY_WRITE_NONE;
 
-    if (!deficons_create_missing_icons_in_directory(path, prefs, &folder_result,
-                                                     progress_window, backup_context, TRUE))
-    {
-        log_warning(LOG_ICONS, "Failed to process directory: %s\n", path);
-        /* Continue with subdirectories even if current fails */
-    }
+    call_success = deficons_create_missing_icons_in_directory(
+        path, prefs, &folder_result, progress_window, backup_context, TRUE);
 
     result->icons_created += folder_result.icons_created;
     if (folder_result.has_visible_contents)
-    {
         result->has_visible_contents = TRUE;
+    if (folder_result.changed_existing)
+        result->changed_existing = TRUE;
+    merge_write_outcome(&result->write_outcome,
+                        folder_result.write_outcome);
+
+    if (!call_success)
+    {
+        log_warning(LOG_ICONS, "Failed to process directory: %s\n", path);
+        success = FALSE;
+        if (!itidy_process_checkpoint())
+            goto creation_cancel;
     }
 
     /* Lock directory for subdirectory enumeration */
@@ -953,15 +991,31 @@ BOOL deficons_create_missing_icons_recursive(
         /* Recurse into subdirectory */
         child_result.icons_created = 0;
         child_result.has_visible_contents = FALSE;
+        child_result.changed_existing = FALSE;
+        child_result.write_outcome = ITIDY_WRITE_NONE;
 
-        deficons_create_missing_icons_recursive(subdir, prefs, recursion_level + 1,
-                                                 &child_result,
-                                                 progress_window, backup_context);
+        call_success = deficons_create_missing_icons_recursive(
+            subdir, prefs, recursion_level + 1,
+            &child_result, progress_window, backup_context);
 
         result->icons_created += child_result.icons_created;
+        if (child_result.changed_existing)
+            result->changed_existing = TRUE;
         if (child_result.has_visible_contents)
-        {
             result->has_visible_contents = TRUE;
+        merge_write_outcome(&result->write_outcome,
+                            child_result.write_outcome);
+
+        if (!call_success)
+        {
+            if (!itidy_process_checkpoint())
+            {
+                success = FALSE;
+                goto creation_cancel;
+            }
+            log_warning(LOG_ICONS, "DefIcons child processing failed: %s\n",
+                        subdir);
+            success = FALSE;
         }
 
         /* Post-order drawer icon creation: now that we know whether the subdir
@@ -985,10 +1039,16 @@ BOOL deficons_create_missing_icons_recursive(
                                                         prefs))
             {
                 char tmpl_path[256];
+                iTidy_WriteOutcome drawer_copy_outcome;
+
                 if (deficons_resolve_template("drawer", tmpl_path, sizeof(tmpl_path)))
                 {
-                    if (deficons_copy_icon_file(tmpl_path, drawer_info))
+                    if (deficons_copy_icon_file(tmpl_path, drawer_info,
+                                                &drawer_copy_outcome))
                     {
+                        merge_write_outcome(&result->write_outcome,
+                                            drawer_copy_outcome);
+                        itidy_process_record_write(drawer_copy_outcome);
                         result->icons_created++;
                         result->has_visible_contents = TRUE;
                         log_info(LOG_ICONS, "Created drawer icon (post-order): %s\n", drawer_info);
@@ -1019,20 +1079,27 @@ BOOL deficons_create_missing_icons_recursive(
                     }
                     else
                     {
+                        merge_write_outcome(&result->write_outcome,
+                                            drawer_copy_outcome);
+                        itidy_process_record_write(drawer_copy_outcome);
                         log_warning(LOG_ICONS, "Failed to copy drawer template: %s\n", drawer_info);
+                        success = FALSE;
                     }
                 }
                 else
                 {
                     log_warning(LOG_ICONS, "No drawer template available for: %s\n", subdir);
+                    success = FALSE;
                 }
             }
         }
     }
 
-    /* Cleanup */
-    FreeDosObject(DOS_FIB, fib);
-    UnLock(lock);
+creation_cancel:
+    if (fib)
+        FreeDosObject(DOS_FIB, fib);
+    if (lock)
+        UnLock(lock);
 
-    return TRUE;
+    return success;
 }

@@ -10,7 +10,94 @@
 #define LAYOUT_PROCESSOR_H
 
 #include <exec/types.h>
+#include "itidy_write_outcome.h"
 #include "layout_preferences.h"
+#include "Settings/IControlPrefs.h"
+#include "Settings/WorkbenchPrefs.h"
+
+struct RastPort;
+
+typedef enum {
+    ITIDY_PROCESS_SUCCESS = 0,
+    ITIDY_PROCESS_FAILED,
+    ITIDY_PROCESS_PARTIAL,
+    ITIDY_PROCESS_CANCELLED
+} iTidy_ProcessStatus;
+
+typedef enum {
+    ITIDY_COMMITTED_NONE = 0,
+    ITIDY_COMMITTED_YES,
+    ITIDY_COMMITTED_UNKNOWN
+} iTidy_CommittedState;
+
+typedef enum {
+    ITIDY_LIVE_SYNC_NOT_ATTEMPTED = 0,
+    ITIDY_LIVE_SYNC_OK,
+    ITIDY_LIVE_SYNC_FAILED,
+    ITIDY_LIVE_SYNC_UNKNOWN
+} iTidy_LiveSyncStatus;
+
+typedef struct {
+    int screen_width;
+    int screen_height;
+    UWORD screen_depth;
+    struct WorkbenchSettings workbench;
+    struct IControlPrefsDetails icontrol;
+    struct RastPort *icon_rast_port;
+} iTidy_ProcessEnvironment;
+
+typedef void (*iTidy_ProcessStatusCallback)(void *user_data, const char *message);
+typedef void (*iTidy_ProcessHeartbeatCallback)(void *user_data,
+                                                const char *phase,
+                                                LONG current,
+                                                LONG total);
+typedef BOOL (*iTidy_ProcessCheckpointCallback)(void *user_data);
+
+typedef struct {
+    void *user_data;
+    iTidy_ProcessStatusCallback status;
+    iTidy_ProcessHeartbeatCallback heartbeat;
+    iTidy_ProcessCheckpointCallback checkpoint;
+} iTidy_ProcessCallbacks;
+
+typedef struct {
+    iTidy_ProcessStatus status;
+    iTidy_CommittedState committed_state;
+    iTidy_LiveSyncStatus live_sync_status;
+    ULONG folders_processed;
+    ULONG icons_processed;
+    ULONG icons_saved;
+    ULONG icon_save_failures;
+    ULONG icons_created;
+    UWORD backup_folders;
+    UWORD backup_failures;
+    ULONG backup_bytes;
+    ULONG warnings;
+    ULONG errors;
+    char drawer[256];
+    char backup_reference[256];
+} iTidy_ProcessResult;
+
+void itidy_init_process_result(iTidy_ProcessResult *result, const char *drawer);
+
+BOOL itidy_process_directory_sync(const char *drawer,
+                                 const LayoutPreferences *preferences,
+                                 const DefIconsExcludePaths *exclude_paths,
+                                 const iTidy_ProcessEnvironment *environment,
+                                 const iTidy_ProcessCallbacks *callbacks,
+                                 iTidy_ProcessResult *result);
+
+BOOL itidy_process_checkpoint(void);
+
+void itidy_process_status(const char *message);
+
+void itidy_process_heartbeat(const char *phase, LONG current, LONG total);
+
+void itidy_process_clear_heartbeat(void);
+
+void itidy_process_record_write(iTidy_WriteOutcome outcome);
+
+void itidy_process_record_icon_save(iTidy_WriteOutcome outcome);
 
 /**
  * @brief Process directory with layout preferences

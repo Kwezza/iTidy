@@ -168,8 +168,9 @@ static void ExtractFolderNameFromPath(const char *path, char *folderName, size_t
     folderName[bufferSize - 1] = '\0';
 }
 
-void resizeFolderToContents(char *dirPath, IconArray *iconArray,
-                           const LayoutPreferences *prefs)
+int resizeFolderToContents(char *dirPath, IconArray *iconArray,
+                           const LayoutPreferences *prefs,
+                           iTidy_WriteOutcome *write_outcome)
 {
 #if PLATFORM_AMIGA
     int i, maxWidth = 0, maxHeight = 0;
@@ -178,6 +179,11 @@ void resizeFolderToContents(char *dirPath, IconArray *iconArray,
     int rightMargin = 0;
     int bottomMargin = 0;
 
+    if (write_outcome)
+        *write_outcome = ITIDY_WRITE_NONE;
+
+    if (!dirPath || !iconArray || !prefs)
+        return -1;
 
     log_debug(LOG_GENERAL, "resizeFolderToContents ENTRY: dirPath='%s', iconArray->size=%d\n", 
                   dirPath, iconArray ? iconArray->size : -1);
@@ -238,12 +244,14 @@ void resizeFolderToContents(char *dirPath, IconArray *iconArray,
     }
 
     /* Note: repoistionWindow will clamp to screen size and add chrome */
-    repoistionWindow(dirPath, maxWidth, maxHeight, prefs);
+    return repoistionWindow(dirPath, maxWidth, maxHeight, prefs,
+                            write_outcome);
     
 #else
     (void)dirPath;
     (void)iconArray;
     (void)prefs;
+    return -1;
 #endif
 }
 
@@ -477,7 +485,9 @@ static BOOL GetParentPath(const char *path, char *parentPath, int bufferSize)
     }
 }
 
-void repoistionWindow(char *dirPath, int winWidth, int winHeight, const LayoutPreferences *prefs)
+int repoistionWindow(char *dirPath, int winWidth, int winHeight,
+                     const LayoutPreferences *prefs,
+                     iTidy_WriteOutcome *write_outcome)
 {
 #if PLATFORM_AMIGA
     int posTop = 0, posLeft = 0;
@@ -488,6 +498,10 @@ void repoistionWindow(char *dirPath, int winWidth, int winHeight, const LayoutPr
     UWORD currentViewMode;
     WindowPositionMode positionMode;
     BOOL hasCurrentPosition = FALSE;
+    iTidy_WriteOutcome save_outcome;
+
+    if (write_outcome)
+        *write_outcome = ITIDY_WRITE_NONE;
     
     /* Get window position mode from preferences (default to Center Screen if NULL) */
     positionMode = (prefs != NULL) ? prefs->windowPositionMode : WINDOW_POS_CENTER_SCREEN;
@@ -507,7 +521,7 @@ void repoistionWindow(char *dirPath, int winWidth, int winHeight, const LayoutPr
     if (positionMode == WINDOW_POS_NO_CHANGE)
     {
         log_info(LOG_GUI, "repoistionWindow: %s -> No Change (skipped)\n", dirPath);
-        return;
+        return 0;
     }
     
     /* Read current window position for WINDOW_POS_KEEP_POSITION mode */
@@ -913,13 +927,61 @@ void repoistionWindow(char *dirPath, int winWidth, int winHeight, const LayoutPr
     newFolderInfo.width = finalWidth;
     newFolderInfo.height = finalHeight;
 
-    SaveFolderSettings(dirPath, &newFolderInfo, 0);
+    save_outcome = SaveFolderSettings(dirPath, &newFolderInfo, 0);
+    if (write_outcome)
+        *write_outcome = save_outcome;
+
+    if (save_outcome != ITIDY_WRITE_YES)
+    {
+        char folder_info_path[520];
+        BPTR folder_info_lock;
+        size_t path_length = strlen(dirPath);
+
+        if (path_length > 0 && dirPath[path_length - 1] == ':')
+        {
+            snprintf(folder_info_path, sizeof(folder_info_path),
+                     "%sDisk.info", dirPath);
+        }
+        else
+        {
+            snprintf(folder_info_path, sizeof(folder_info_path),
+                     "%s.info", dirPath);
+        }
+
+        folder_info_lock = Lock((STRPTR)folder_info_path, ACCESS_READ);
+        if (!folder_info_lock)
+        {
+            log_info(LOG_GUI,
+                     "repoistionWindow: no saved drawer icon for %s, "
+                     "skipping geometry write\n",
+                     dirPath);
+            return 0;
+        }
+
+        UnLock(folder_info_lock);
+        if (save_outcome == ITIDY_WRITE_UNKNOWN)
+        {
+            log_error(LOG_GUI,
+                      "repoistionWindow: uncertain geometry write for %s\n",
+                      dirPath);
+        }
+        else
+        {
+            log_error(LOG_GUI, "repoistionWindow: failed before saving %s\n",
+                      dirPath);
+        }
+        return -1;
+    }
     
     log_info(LOG_GUI, "repoistionWindow: %s -> %dx%d at (%d,%d)\n",
              dirPath, finalWidth, finalHeight, posLeft, posTop);
+    return 1;
 #else
     (void)dirPath;
     (void)winWidth;
     (void)winHeight;
+    if (write_outcome)
+        *write_outcome = ITIDY_WRITE_NONE;
+    return -1;
 #endif
 }

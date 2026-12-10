@@ -725,22 +725,12 @@ IconArray *CreateIconArrayFromPath(BPTR lock, const char *dirPath)
 #endif
                         fileCount++;
                         
-                        /* Update heartbeat status for progress feedback during scan */
+                        /* Update heartbeat status and service optional cancellation. */
+                        itidy_process_heartbeat("Scanning", fileCount, 0);
+                        if (!itidy_process_checkpoint())
                         {
-                            struct iTidyMainProgressWindow *pw = GetCurrentProgressWindow();
-                            if (pw != NULL)
-                            {
-                                itidy_main_progress_update_heartbeat(pw, "Scanning", fileCount, 0);
-                                /* Also pump events to allow cancellation */
-                                itidy_main_progress_window_handle_events(pw);
-                                
-                                /* Check if user requested cancellation */
-                                if (pw->cancel_requested)
-                                {
-                                    append_to_log("User cancelled during icon scanning at %d icons\n", fileCount);
-                                    goto cleanup_and_return;
-                                }
-                            }
+                            append_to_log("User cancelled during icon scanning at %d icons\n", fileCount);
+                            goto cleanup_and_return;
                         }
                     }
                     else
@@ -803,14 +793,7 @@ cleanup_and_return:
      */
     MatchEnd(anchorPath);
     
-    /* Clear heartbeat status now that scanning is complete */
-    {
-        struct iTidyMainProgressWindow *pw = GetCurrentProgressWindow();
-        if (pw != NULL)
-        {
-            itidy_main_progress_clear_heartbeat(pw);
-        }
-    }
+    itidy_process_clear_heartbeat();
     
 #if PLATFORM_AMIGA
     /* Free manually allocated AnchorPath+buffer as single block */

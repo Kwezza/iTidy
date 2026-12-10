@@ -19,6 +19,7 @@
 
 #include <exec/types.h>
 #include "layout_preferences.h"
+#include "../itidy_write_outcome.h"
 
 /* Forward declarations */
 struct iTidyMainProgressWindow;
@@ -40,6 +41,8 @@ struct iTidyMainProgressWindow;
 typedef struct {
     ULONG icons_created;       /* Number of .info files actually created */
     BOOL  has_visible_contents; /* TRUE if folder has/will have visible icons */
+    BOOL  changed_existing;     /* TRUE if an existing icon was removed for replacement */
+    iTidy_WriteOutcome write_outcome; /* Actual or possible write result */
 } iTidy_DefIconsCreationResult;
 
 /*========================================================================*/

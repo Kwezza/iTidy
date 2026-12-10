@@ -725,7 +725,7 @@ static void handle_create_overwrite(TextTemplatesWindow *win)
         return;
 
     /* Perform copy */
-    if (deficons_copy_icon_file(src_path, dst_path))
+    if (deficons_copy_icon_file(src_path, dst_path, NULL))
     {
         snprintf(body, sizeof(body), "Template copied successfully.\n\ndef_%s.info created.", type_token);
         show_info_req(win->window, "Copy Template", body, REQIMAGE_INFO);

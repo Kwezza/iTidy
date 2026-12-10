@@ -10,6 +10,7 @@ CONSOLE ?= 0
 # WARNING: This creates RAM:CRITICAL_FAILURE.log on every run - never use in release builds
 # Default: DISABLED for release builds
 MEMTRACK ?= 0
+TESTFAULTS ?= 0
 
 # Project name
 PROJECT = iTidy2
@@ -32,6 +33,12 @@ else
     MEMTRACK_FLAG =
 endif
 
+ifeq ($(TESTFAULTS),1)
+    TESTFAULTS_FLAG = -DITIDY_TEST_FAULTS
+else
+    TESTFAULTS_FLAG =
+endif
+
 # Amiga build configuration (vbcc cross-compiler)
 # VBCC MIGRATION NOTE: Changed to use VBCC v0.9x with Workbench 3.2 SDK
 # Output goes to Bin/Amiga/ for clean separation
@@ -40,8 +47,8 @@ endif
 # CPU TARGET: 68000 for maximum compatibility (A500/A600/A1200)
 # CONSOLE: Add -DENABLE_CONSOLE via CONSOLE=1 to open console window for debugging
 CC = vc
-CFLAGS = +aos68k -c99 -cpu=68000 -O2 -size -Isrc -Ishared -DPLATFORM_AMIGA=1 -D__AMIGA__ -DDEBUG $(CONSOLE_FLAG) $(MEMTRACK_FLAG)
-CFLAGS_NOSIZEOPT = +aos68k -c99 -cpu=68000 -O2 -Isrc -Ishared -DPLATFORM_AMIGA=1 -D__AMIGA__ -DDEBUG $(CONSOLE_FLAG) $(MEMTRACK_FLAG)
+CFLAGS = +aos68k -c99 -cpu=68000 -O2 -size -Isrc -Ishared -DPLATFORM_AMIGA=1 -D__AMIGA__ -DDEBUG $(CONSOLE_FLAG) $(MEMTRACK_FLAG) $(TESTFAULTS_FLAG)
+CFLAGS_NOSIZEOPT = +aos68k -c99 -cpu=68000 -O2 -Isrc -Ishared -DPLATFORM_AMIGA=1 -D__AMIGA__ -DDEBUG $(CONSOLE_FLAG) $(MEMTRACK_FLAG) $(TESTFAULTS_FLAG)
 LDFLAGS = +aos68k -cpu=68000 -O2 -size -final -lamiga -lauto
 OUT_DIR = $(BUILD_DIR)/amiga
 BIN_DIR = Bin/Amiga/iTidy2
@@ -69,6 +76,8 @@ CORE_SRCS = \
 	$(SRC_DIR)/spinner.c \
 	$(SRC_DIR)/writeLog.c \
 	$(SRC_DIR)/layout_preferences.c \
+	$(SRC_DIR)/layout_preferences_io.c \
+	$(SRC_DIR)/itidy_path_validate.c \
 	$(SRC_DIR)/layout_processor.c \
 	$(SRC_DIR)/string_functions.c
 

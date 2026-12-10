@@ -594,13 +594,18 @@ const char* deficons_get_resolved_category(const char *type_token)
     return NULL;
 }
 
-BOOL deficons_copy_icon_file(const char *source_path, const char *dest_path)
+BOOL deficons_copy_icon_file(const char *source_path,
+                             const char *dest_path,
+                             iTidy_WriteOutcome *write_outcome)
 {
     BPTR src_file = 0;
     BPTR dest_file = 0;
     UBYTE *buffer = NULL;
     LONG bytes_read, bytes_written;
     BOOL success = FALSE;
+
+    if (write_outcome)
+        *write_outcome = ITIDY_WRITE_NONE;
     
     if (!source_path || !dest_path)
     {
@@ -634,6 +639,9 @@ BOOL deficons_copy_icon_file(const char *source_path, const char *dest_path)
         FreeMem(buffer, COPY_BUFFER_SIZE);
         return FALSE;
     }
+
+    if (write_outcome)
+        *write_outcome = ITIDY_WRITE_UNKNOWN;
     
     /* Copy data */
     while ((bytes_read = Read(src_file, buffer, COPY_BUFFER_SIZE)) > 0)
@@ -653,6 +661,8 @@ BOOL deficons_copy_icon_file(const char *source_path, const char *dest_path)
     }
     
     success = TRUE;
+    if (write_outcome)
+        *write_outcome = ITIDY_WRITE_YES;
     log_debug(LOG_ICONS, "Icon copied: %s -> %s\n", source_path, dest_path);
     
 cleanup:

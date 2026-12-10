@@ -30,6 +30,127 @@ static LayoutPreferences g_AppPreferences;
  */
 static DefIconsExcludePaths g_ExcludePaths;
 
+static BOOL itidy_set_validation_error(char *error_buffer,
+                                       UWORD error_buffer_size,
+                                       const char *message)
+{
+    if (error_buffer && error_buffer_size > 0)
+    {
+        strncpy(error_buffer, message, (size_t)error_buffer_size - 1);
+        error_buffer[error_buffer_size - 1] = '\0';
+    }
+    return FALSE;
+}
+
+BOOL itidy_validate_processing_preferences(const LayoutPreferences *prefs,
+                                            const DefIconsExcludePaths *ep,
+                                            char *error_buffer,
+                                            UWORD error_buffer_size)
+{
+    UWORD i;
+
+    if (!prefs || !ep)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Missing preference data");
+
+    if (prefs->folder_path[0] == '\0' ||
+        memchr(prefs->folder_path, '\0', sizeof(prefs->folder_path)) == NULL)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid target drawer");
+
+    if (prefs->layoutMode > LAYOUT_MODE_COLUMN ||
+        prefs->sortOrder > SORT_ORDER_VERTICAL ||
+        prefs->sortPriority > SORT_PRIORITY_MIXED ||
+        prefs->sortBy > SORT_BY_SIZE)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid sort or layout mode");
+
+    if (prefs->textAlignment > TEXT_ALIGN_BOTTOM ||
+        prefs->blockGroupMode > BLOCK_GROUP_BY_TYPE ||
+        prefs->blockGapSize > BLOCK_GAP_LARGE ||
+        prefs->overflowMode > OVERFLOW_BOTH ||
+        prefs->windowPositionMode > WINDOW_POS_NO_CHANGE)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid layout option");
+
+    if ((prefs->maxIconsPerRow != 0 &&
+         prefs->maxIconsPerRow < prefs->minIconsPerRow) ||
+        prefs->maxWindowWidthPct > 100 ||
+        prefs->aspectRatio <= 0 ||
+        prefs->iconSpacingX > MAX_ICON_SPACING ||
+        prefs->iconSpacingY > MAX_ICON_SPACING)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid layout dimensions");
+
+    if (prefs->useCustomAspectRatio &&
+        (prefs->customAspectWidth == 0 || prefs->customAspectHeight == 0))
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid custom aspect ratio");
+
+    if (prefs->logLevel > DEFAULT_LOG_LEVEL)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid log level");
+
+    if (prefs->deficons_folder_icon_mode > 2 ||
+        prefs->deficons_icon_size_mode > 2 ||
+        prefs->deficons_thumbnail_border_mode > ITIDY_THUMB_BORDER_BEVEL_ALWAYS ||
+        prefs->deficons_dither_method > 3 ||
+        prefs->deficons_lowcolor_mapping > 2)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid DefIcons option");
+
+    if ((prefs->deficons_max_icon_colors != 4 &&
+        prefs->deficons_max_icon_colors != 8 &&
+        prefs->deficons_max_icon_colors != 16 &&
+        prefs->deficons_max_icon_colors != 29 &&
+        prefs->deficons_max_icon_colors != 32 &&
+        prefs->deficons_max_icon_colors != 64 &&
+        prefs->deficons_max_icon_colors != 128 &&
+        prefs->deficons_max_icon_colors != 256) ||
+        (prefs->deficons_max_icon_colors == 29 &&
+         !prefs->deficons_harmonised_palette) ||
+        (prefs->deficons_harmonised_palette &&
+         prefs->deficons_max_icon_colors != 29))
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid DefIcons palette size");
+
+    if ((prefs->deficons_picture_formats_enabled & ~ITIDY_PICTFMT_ALL) != 0)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid DefIcons picture formats");
+
+    if (memchr(prefs->deficons_disabled_types, '\0',
+               sizeof(prefs->deficons_disabled_types)) == NULL)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid DefIcons type list");
+
+    if (prefs->enable_backup != prefs->backupPrefs.enableUndoBackup)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Inconsistent backup settings");
+
+    if (prefs->enable_backup &&
+        (!prefs->backupPrefs.useLha ||
+         prefs->backupPrefs.backupRootPath[0] == '\0' ||
+         prefs->backupPrefs.maxBackupsPerFolder == 0 ||
+         memchr(prefs->backupPrefs.backupRootPath, '\0',
+                sizeof(prefs->backupPrefs.backupRootPath)) == NULL))
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Invalid backup settings");
+
+    if (ep->count > MAX_DEFICONS_EXCLUDE_PATHS)
+        return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                          "Too many DefIcons exclude paths");
+
+    for (i = 0; i < ep->count; i++)
+    {
+        if (ep->paths[i][0] == '\0' ||
+            memchr(ep->paths[i], '\0', sizeof(ep->paths[i])) == NULL)
+            return itidy_set_validation_error(error_buffer, error_buffer_size,
+                                              "Invalid DefIcons exclude path");
+    }
+
+    return TRUE;
+}
+
 /*======================================================================*/
 /**
  * @brief Initialize preferences to default values (Classic preset)

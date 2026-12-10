@@ -12,6 +12,7 @@
 #define DEFICONS_TEMPLATES_H
 
 #include <exec/types.h>
+#include "../itidy_write_outcome.h"
 
 /*========================================================================*/
 /* Template Cache Configuration                                          */
@@ -125,7 +126,9 @@ const char* deficons_get_resolved_category(const char *type_token);
  * @note Creates destination file with same protection bits as source
  * @note Logs errors to LOG_ICONS category
  */
-BOOL deficons_copy_icon_file(const char *source_path, const char *dest_path);
+BOOL deficons_copy_icon_file(const char *source_path,
+                             const char *dest_path,
+                             iTidy_WriteOutcome *write_outcome);
 
 /**
  * @brief Check if a template file exists

@@ -29,10 +29,13 @@
 #include "layout_preferences.h"
 
 void CleanupWindow(void);
-void resizeFolderToContents(char *dirPath, IconArray *iconArray, 
-                           const LayoutPreferences *prefs);
+int resizeFolderToContents(char *dirPath, IconArray *iconArray,
+                           const LayoutPreferences *prefs,
+                           iTidy_WriteOutcome *write_outcome);
 int InitializeWindow(void);
-void repoistionWindow(char *dirPath, int winWidth, int winHeight, const LayoutPreferences *prefs);
+int repoistionWindow(char *dirPath, int winWidth, int winHeight,
+                     const LayoutPreferences *prefs,
+                     iTidy_WriteOutcome *write_outcome);
 void SetIconFont(void); 
 
 #endif // WINDOW_MANAGEMENT_H
