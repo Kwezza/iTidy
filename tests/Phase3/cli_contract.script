@@ -1,0 +1,65 @@
+.KEY EXE/A,DRAWER/A
+.BRA {
+.KET }
+
+FailAt 100
+Delete T:phase3-success.txt T:phase3-duplicate.txt T:phase3-backup.txt T:phase3-before.md5 QUIET
+
+{EXE} TIDY "DRAWER={DRAWER}" RECURSIVE=NO BACKUP=NO DEBUGLEVEL=0 LIVESYNC=NO SCREENWIDTH=800 SCREENHEIGHT=600 SCREENDEPTH=4 FONTNAME=topaz.font FONTSIZE=8 >T:phase3-success.txt
+If WARN
+    Quit 90
+EndIf
+Search T:phase3-success.txt "STATUS=SUCCESS RC=0" >NIL:
+If WARN
+    Quit 93
+EndIf
+Search T:phase3-success.txt "COMMITTED=YES" >NIL:
+If WARN
+    Quit 94
+EndIf
+Echo "SUCCESS_CASE_COMPLETE"
+
+MD5Sum "{DRAWER}/alpha.info" TO=T:phase3-before.md5 QUIET
+If WARN
+    Quit 95
+EndIf
+
+{EXE} TIDY "DRAWER={DRAWER}" RECURSIVE=NO RECURSIVE=YES >T:phase3-duplicate.txt
+If ERROR
+Else
+    Quit 91
+EndIf
+Search T:phase3-duplicate.txt "STATUS=FAILED RC=10 RCNAME=INVALID_ARGUMENT" >NIL:
+If WARN
+    Quit 96
+EndIf
+Search T:phase3-duplicate.txt "COMMITTED=NONE" >NIL:
+If WARN
+    Quit 97
+EndIf
+MD5Sum CHECK=T:phase3-before.md5 QUIET
+If WARN
+    Quit 98
+EndIf
+Echo "DUPLICATE_CASE_COMPLETE"
+
+{EXE} TIDY "DRAWER={DRAWER}" BACKUP=YES SCREENWIDTH=800 SCREENHEIGHT=600 SCREENDEPTH=4 FONTNAME=topaz.font FONTSIZE=8 >T:phase3-backup.txt
+If ERROR
+Else
+    Quit 92
+EndIf
+Search T:phase3-backup.txt "STATUS=FAILED RC=12 RCNAME=DEPENDENCY_UNAVAILABLE" >NIL:
+If WARN
+    Quit 99
+EndIf
+Search T:phase3-backup.txt "COMMITTED=NONE" >NIL:
+If WARN
+    Quit 100
+EndIf
+MD5Sum CHECK=T:phase3-before.md5 QUIET
+If WARN
+    Quit 101
+EndIf
+Echo "BACKUP_CASE_COMPLETE"
+
+Quit 0

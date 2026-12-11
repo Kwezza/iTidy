@@ -1,0 +1,26 @@
+.KEY EXE/A,WRAPPER/A,MISSING/A
+.BRA {
+.KET }
+
+FAILAT 100
+DELETE T:iTidy-identity-expected-wrapper.txt QUIET
+
+Execute "{WRAPPER}" EXE="{EXE}" DRAWER="{MISSING}" >T:iTidy-identity-expected-wrapper.txt
+IF WARN
+ELSE
+    TYPE T:iTidy-identity-expected-wrapper.txt
+    ECHO "ERROR: failing identity wrapper unexpectedly succeeded"
+    QUIT 20
+ENDIF
+
+SEARCH T:iTidy-identity-expected-wrapper.txt "Identity probe passed" >NIL:
+IF WARN
+ELSE
+    TYPE T:iTidy-identity-expected-wrapper.txt
+    ECHO "ERROR: failing identity wrapper printed a success conclusion"
+    QUIT 21
+ENDIF
+
+TYPE T:iTidy-identity-expected-wrapper.txt
+ECHO "Identity probe failure propagation passed"
+QUIT 0

@@ -1,0 +1,74 @@
+.KEY EXE/A,DRAWER/A,FAULT/A,COMMITTED/A,CHANGED/A
+.BRA {
+.KET }
+
+FAILAT 100
+DELETE T:phase3-protected-before.md5 T:phase3-protected-check.txt T:phase3-protected-result.txt QUIET
+
+MD5Sum "{DRAWER}/alpha.info" TO=T:phase3-protected-before.md5 QUIET
+IF WARN
+    ECHO "ERROR: cannot fingerprint alpha.info"
+    QUIT 90
+ENDIF
+
+SETENV ITIDY_TEST_ALLOW_PROTECTED ITIDY_DISPOSABLE
+SETENV ITIDY_TEST_PROTECTED_FAULT {FAULT}
+
+"{EXE}" TIDY "DRAWER={DRAWER}" RECURSIVE=NO BACKUP=YES DEBUGLEVEL=0 LIVESYNC=NO SCREENWIDTH=800 SCREENHEIGHT=600 SCREENDEPTH=4 FONTNAME=topaz.font FONTSIZE=8 >T:phase3-protected-result.txt
+
+IF WARN
+ELSE
+    ECHO "ERROR: fault case unexpectedly returned success"
+    UNSETENV ITIDY_TEST_PROTECTED_FAULT
+    UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+    QUIT 91
+ENDIF
+
+SEARCH T:phase3-protected-result.txt "STATUS=FAILED RC=20 RCNAME=FAILED" >NIL:
+IF WARN
+    ECHO "ERROR: unexpected status/RC"
+    TYPE T:phase3-protected-result.txt
+    UNSETENV ITIDY_TEST_PROTECTED_FAULT
+    UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+    QUIT 92
+ENDIF
+SEARCH T:phase3-protected-result.txt "COMMITTED={COMMITTED}" >NIL:
+IF WARN
+    ECHO "ERROR: unexpected committed state"
+    TYPE T:phase3-protected-result.txt
+    UNSETENV ITIDY_TEST_PROTECTED_FAULT
+    UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+    QUIT 93
+ENDIF
+
+MD5Sum CHECK=T:phase3-protected-before.md5 >T:phase3-protected-check.txt
+IF WARN
+    ECHO "ERROR: cannot check updated alpha.info"
+    UNSETENV ITIDY_TEST_PROTECTED_FAULT
+    UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+    QUIT 96
+ENDIF
+IF "{CHANGED}" EQ "YES"
+    SEARCH T:phase3-protected-check.txt "Checksum mismatch" >NIL:
+    IF WARN
+        ECHO "ERROR: target did not change"
+        UNSETENV ITIDY_TEST_PROTECTED_FAULT
+        UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+        QUIT 94
+    ELSE
+    ENDIF
+ELSE
+    SEARCH T:phase3-protected-check.txt "Checksum mismatch" >NIL:
+    IF WARN
+    ELSE
+        ECHO "ERROR: target changed before the intended publication point"
+        UNSETENV ITIDY_TEST_PROTECTED_FAULT
+        UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+        QUIT 95
+    ENDIF
+ENDIF
+
+UNSETENV ITIDY_TEST_PROTECTED_FAULT
+UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+ECHO "PROTECTED_FAULT_{FAULT}_COMPLETE"
+QUIT 0

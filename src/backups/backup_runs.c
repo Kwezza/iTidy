@@ -165,7 +165,7 @@ UWORD FindHighestRunNumber(const char *backupRoot) {
     }
     
     MatchEnd(anchor);
-    FreeVec(anchor);
+    whd_free(anchor);
     
     /* DEBUG_LOG("Highest run number found: %u", highest); */
     return highest;
@@ -204,7 +204,7 @@ UWORD CountRunDirectories(const char *backupRoot) {
     }
     
     MatchEnd(anchor);
-    FreeVec(anchor);
+    whd_free(anchor);
     
     return count;
 }

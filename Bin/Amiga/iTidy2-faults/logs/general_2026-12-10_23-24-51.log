@@ -1,0 +1,8 @@
+[23:24:51][INFO] Log system initialized - timestamp: 2026-12-10_23-24-51 
+[23:24:51][INFO] Logs directory: PROGDIR:logs/ 
+[23:24:51][DEBUG] Category general -> PROGDIR:logs/general_2026-12-10_23-24-51.log 
+[23:24:51][DEBUG] Category memory -> PROGDIR:logs/memory_2026-12-10_23-24-51.log 
+[23:24:51][DEBUG] Category gui -> PROGDIR:logs/gui_2026-12-10_23-24-51.log 
+[23:24:51][DEBUG] Category icons -> PROGDIR:logs/icons_2026-12-10_23-24-51.log 
+[23:24:51][DEBUG] Category backup -> PROGDIR:logs/backup_2026-12-10_23-24-51.log 
+[23:24:51][DEBUG] Category errors -> PROGDIR:logs/errors_2026-12-10_23-24-51.log 

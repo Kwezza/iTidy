@@ -1,0 +1,39 @@
+Native 68000, candidate SHA-256
+D9AF81758817AB319998B29BC18BAEB186D09F5C4A62458FBAA734D6253DD74D
+Command: RX RAM:Phase4/cycles.rexx 30
+Job RC: 0
+Warm free memory: 6398264 bytes
+Cycle 1: 6396200 bytes
+Cycle 2: 6396200 bytes
+Cycle 3: 6396200 bytes
+Cycle 4: 6396200 bytes
+Cycle 5: 6396200 bytes
+Cycle 6: 6396200 bytes
+Cycle 7: 6396200 bytes
+Cycle 8: 6396200 bytes
+Cycle 9: 6396200 bytes
+Cycle 10: 6396200 bytes
+Cycle 11: 6396200 bytes
+Cycle 12: 6396200 bytes
+Cycle 13: 6396200 bytes
+Cycle 14: 6396200 bytes
+Cycle 15: 6396200 bytes
+Cycle 16: 6396200 bytes
+Cycle 17: 6396200 bytes
+Cycle 18: 6396200 bytes
+Cycle 19: 6396200 bytes
+Cycle 20: 6396200 bytes
+Cycle 21: 6396200 bytes
+Cycle 22: 6396200 bytes
+Cycle 23: 6396200 bytes
+Cycle 24: 6396200 bytes
+Cycle 25: 6396200 bytes
+Cycle 26: 6396200 bytes
+Cycle 27: 6396200 bytes
+Cycle 28: 6396200 bytes
+Cycle 29: 6396200 bytes
+Cycle 30: 6396200 bytes
+Final: 6396200 bytes
+
+The initial 2064-byte drop did not continue after cycle 1. This observation
+does not identify the allocation responsible or prove absence of all leaks.

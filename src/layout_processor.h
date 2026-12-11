@@ -76,6 +76,15 @@ typedef struct {
     ULONG errors;
     char drawer[256];
     char backup_reference[256];
+    int target_screen_width;
+    int target_screen_height;
+    UWORD target_screen_depth;
+    UWORD target_font_size;
+    char target_font_name[256];
+    BOOL effective_recursive;
+    BOOL effective_create_icons;
+    BOOL effective_backup;
+    BOOL effective_live_sync;
 } iTidy_ProcessResult;
 
 void itidy_init_process_result(iTidy_ProcessResult *result, const char *drawer);
@@ -96,6 +105,8 @@ void itidy_process_heartbeat(const char *phase, LONG current, LONG total);
 void itidy_process_clear_heartbeat(void);
 
 void itidy_process_record_write(iTidy_WriteOutcome outcome);
+
+void itidy_process_record_error(void);
 
 void itidy_process_record_icon_save(iTidy_WriteOutcome outcome);
 

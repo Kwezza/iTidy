@@ -23,6 +23,7 @@
 #include <console_output.h>
 
 #include "deficons_creation.h"
+#include "../backups/protected_backup.h"
 #include "deficons_identify.h"
 #include "deficons_templates.h"
 #include "deficons_filters.h"
@@ -32,6 +33,7 @@
 #include "../backups/backup_session.h"
 #include "../path_utilities.h"
 #include "../layout_processor.h"
+#include "../itidy_path_validate.h"
 
 /* Content-aware icon preview (Phase 3 integration) */
 #include "../icon_edit/icon_content_preview.h"
@@ -71,11 +73,14 @@
 static void merge_write_outcome(iTidy_WriteOutcome *aggregate,
                                 iTidy_WriteOutcome outcome)
 {
-    if (outcome == ITIDY_WRITE_YES)
-        *aggregate = ITIDY_WRITE_YES;
-    else if (outcome == ITIDY_WRITE_UNKNOWN &&
-             *aggregate == ITIDY_WRITE_NONE)
+    if (outcome == ITIDY_WRITE_UNKNOWN)
         *aggregate = ITIDY_WRITE_UNKNOWN;
+    else if (outcome == ITIDY_WRITE_YES &&
+             *aggregate != ITIDY_WRITE_UNKNOWN)
+        *aggregate = ITIDY_WRITE_YES;
+    else if (outcome == ITIDY_WRITE_FAILED &&
+             *aggregate == ITIDY_WRITE_NONE)
+        *aggregate = ITIDY_WRITE_FAILED;
 }
 
 /*========================================================================*/
@@ -353,8 +358,8 @@ BOOL deficons_folder_has_visible_contents(const char *path,
 
     while (ExNext(lock, fib))
     {
-        char fullpath[512];
-        char info_path[520];
+        char fullpath[ITIDY_PATH_CAPACITY];
+        char info_path[ITIDY_PATH_CAPACITY];
         char type_token[64];
 
         /* Pump events or service a non-GUI checkpoint. */
@@ -374,15 +379,15 @@ BOOL deficons_folder_has_visible_contents(const char *path,
             continue;
 
         /* Build full path */
-        strncpy(fullpath, path, sizeof(fullpath) - 1);
-        fullpath[sizeof(fullpath) - 1] = '\0';
-        if (!AddPart(fullpath, fib->fib_FileName, sizeof(fullpath)))
+        if (!itidy_join_path(path, fib->fib_FileName, fullpath,
+                             sizeof(fullpath)))
             continue;
 
         /* Check if .info already exists — if so it would have been caught
          * in pass 1 (the file's base .info), so this file already has an icon.
          * But just in case the .info is for a different base name, skip check. */
-        snprintf(info_path, sizeof(info_path), "%s.info", fullpath);
+        if (!itidy_build_info_path(fullpath, info_path, sizeof(info_path)))
+            continue;
         {
             BPTR info_lock = Lock((STRPTR)info_path, ACCESS_READ);
             if (info_lock)
@@ -430,8 +435,8 @@ BOOL deficons_create_missing_icons_in_directory(
     BPTR lock = 0;
     struct FileInfoBlock *fib = NULL;
     BOOL success = FALSE;
-    char fullpath[512];
-    char info_path[520];
+    char fullpath[ITIDY_PATH_CAPACITY];
+    char info_path[ITIDY_PATH_CAPACITY];
     char type_token[64];
     char template_path[256];
     ULONG local_created = 0;
@@ -515,9 +520,8 @@ BOOL deficons_create_missing_icons_in_directory(
         CREATION_CHECK_CANCEL(progress_window);
 
         /* Build full path */
-        strncpy(fullpath, path, sizeof(fullpath) - 1);
-        fullpath[sizeof(fullpath) - 1] = '\0';
-        if (!AddPart(fullpath, fib->fib_FileName, sizeof(fullpath)))
+        if (!itidy_join_path(path, fib->fib_FileName, fullpath,
+                             sizeof(fullpath)))
         {
             log_error(LOG_ICONS, "Path too long for: %s", fib->fib_FileName);
             had_errors = TRUE;
@@ -529,7 +533,13 @@ BOOL deficons_create_missing_icons_in_directory(
             continue;
 
         /* Build .info path */
-        snprintf(info_path, sizeof(info_path), "%s.info", fullpath);
+        if (!itidy_build_info_path(fullpath, info_path, sizeof(info_path)))
+        {
+            log_error(LOG_ICONS, "Icon path too long for: %s",
+                      fib->fib_FileName);
+            had_errors = TRUE;
+            continue;
+        }
 
         /* Skip if .info already exists (never overwrite user icons). */
         /* Exception: if replace mode is active, iTidy-created icons    */
@@ -575,6 +585,17 @@ BOOL deficons_create_missing_icons_in_directory(
 
                 if (do_replace)
                 {
+                    if (itidy_protected_backup_active())
+                    {
+                        if (!itidy_protected_prepare_path(info_path))
+                        {
+                            had_errors = TRUE;
+                            itidy_process_record_write(ITIDY_WRITE_NONE);
+                            break;
+                        }
+                        changed_existing = TRUE;
+                    }
+                    else
                     /* Remove the old iTidy icon so creation proceeds normally */
                     if (DeleteFile((STRPTR)info_path))
                     {
@@ -590,6 +611,7 @@ BOOL deficons_create_missing_icons_in_directory(
                     {
                         log_warning(LOG_ICONS, "Could not delete iTidy icon for replacement: %s\n",
                                     fib->fib_FileName);
+                        had_errors = TRUE;
                         /* Leave the existing icon in place */
                         local_visible = TRUE;
                         continue;
@@ -839,7 +861,7 @@ BOOL deficons_create_missing_icons_recursive(
 {
     BPTR lock = 0;
     struct FileInfoBlock *fib = NULL;
-    char subdir[512];
+    char subdir[ITIDY_PATH_CAPACITY];
     iTidy_DefIconsCreationResult folder_result;
     BOOL success = TRUE;
     BOOL call_success;
@@ -936,11 +958,11 @@ BOOL deficons_create_missing_icons_recursive(
             continue;
 
         /* Build subdirectory path */
-        strncpy(subdir, path, sizeof(subdir) - 1);
-        subdir[sizeof(subdir) - 1] = '\0';
-        if (!AddPart(subdir, fib->fib_FileName, sizeof(subdir)))
+        if (!itidy_join_path(path, fib->fib_FileName, subdir,
+                             sizeof(subdir)))
         {
             log_error(LOG_ICONS, "Path too long for subdir: %s", fib->fib_FileName);
+            success = FALSE;
             continue;
         }
 
@@ -950,10 +972,18 @@ BOOL deficons_create_missing_icons_recursive(
          * and their parent may create a drawer .info for them. */
         if (prefs->skipHiddenFolders)
         {
-            char info_path_buf[520];
+            char info_path_buf[ITIDY_PATH_CAPACITY];
             BPTR info_lock;
 
-            snprintf(info_path_buf, sizeof(info_path_buf), "%s.info", subdir);
+            if (!itidy_build_info_path(subdir, info_path_buf,
+                                       sizeof(info_path_buf)))
+            {
+                log_error(LOG_ICONS,
+                          "Icon path too long for hidden folder: %s",
+                          fib->fib_FileName);
+                success = FALSE;
+                continue;
+            }
             info_lock = Lock((STRPTR)info_path_buf, ACCESS_READ);
 
             if (!info_lock)
@@ -1006,13 +1036,14 @@ BOOL deficons_create_missing_icons_recursive(
         merge_write_outcome(&result->write_outcome,
                             child_result.write_outcome);
 
+        if (!itidy_process_checkpoint())
+        {
+            success = FALSE;
+            goto creation_cancel;
+        }
+
         if (!call_success)
         {
-            if (!itidy_process_checkpoint())
-            {
-                success = FALSE;
-                goto creation_cancel;
-            }
             log_warning(LOG_ICONS, "DefIcons child processing failed: %s\n",
                         subdir);
             success = FALSE;
@@ -1022,10 +1053,18 @@ BOOL deficons_create_missing_icons_recursive(
          * has visible contents, decide whether to create its drawer .info in
          * the current (parent) directory. */
         {
-            char drawer_info[520];
+            char drawer_info[ITIDY_PATH_CAPACITY];
             BPTR existing_info;
 
-            snprintf(drawer_info, sizeof(drawer_info), "%s.info", subdir);
+            if (!itidy_build_info_path(subdir, drawer_info,
+                                       sizeof(drawer_info)))
+            {
+                log_error(LOG_ICONS,
+                          "Drawer icon path too long after child scan: %s\n",
+                          subdir);
+                success = FALSE;
+                continue;
+            }
             existing_info = Lock((STRPTR)drawer_info, ACCESS_READ);
             if (existing_info)
             {

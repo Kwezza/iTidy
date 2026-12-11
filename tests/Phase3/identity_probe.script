@@ -1,0 +1,136 @@
+.KEY EXE/A,DRAWER/A
+.BRA {
+.KET }
+
+FAILAT 100
+
+IF NOT EXISTS "{DRAWER}"
+    ECHO "ERROR: disposable drawer is missing: {DRAWER}"
+    QUIT 20
+ENDIF
+
+ECHO "Identity probe: cleaning disposable state"
+"{EXE}" CLEAN "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-clean.txt
+IF WARN
+    TYPE T:iTidy-identity-clean.txt
+    ECHO "ERROR: identity cleanup failed"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-clean.txt
+
+ECHO "Identity probe: create hard link and verify SameLock"
+"{EXE}" CREATE "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-create.txt
+IF WARN
+    TYPE T:iTidy-identity-create.txt
+    ECHO "ERROR: hard-link identity setup failed"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-create.txt
+"{EXE}" CHECK "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-check.txt
+IF WARN
+    TYPE T:iTidy-identity-check.txt
+    ECHO "ERROR: initial identity check failed"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-check.txt
+
+ECHO "Identity probe: rename and retain the private link"
+"{EXE}" RENAME "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-rename.txt
+IF WARN
+    TYPE T:iTidy-identity-rename.txt
+    ECHO "ERROR: rename identity check failed"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-rename.txt
+
+ECHO "Identity probe: replace the pathname with a different object"
+"{EXE}" REPLACE "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-replace.txt
+IF WARN
+    TYPE T:iTidy-identity-replace.txt
+    ECHO "ERROR: replacement was not distinguished"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-replace.txt
+
+"{EXE}" CLEAN "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-final-clean.txt
+IF WARN
+    TYPE T:iTidy-identity-final-clean.txt
+    ECHO "ERROR: final identity cleanup failed"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-final-clean.txt
+
+ECHO "Identity probe: byte-identical pathname replacement"
+"{EXE}" CREATE "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-identical-create.txt
+IF WARN
+    TYPE T:iTidy-identity-identical-create.txt
+    QUIT 22
+ENDIF
+"{EXE}" RENAME "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-identical-rename.txt
+IF WARN
+    TYPE T:iTidy-identity-identical-rename.txt
+    QUIT 22
+ENDIF
+"{EXE}" REPLACE_IDENTICAL "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-identical.txt
+IF WARN
+    TYPE T:iTidy-identity-identical.txt
+    ECHO "ERROR: byte-identical replacement retained object identity"
+    QUIT 22
+ENDIF
+TYPE T:iTidy-identity-identical.txt
+"{EXE}" CLEAN "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-identical-clean.txt
+IF WARN
+    TYPE T:iTidy-identity-identical-clean.txt
+    QUIT 22
+ENDIF
+
+ECHO "Identity probe: in-place edit through shared hard link"
+"{EXE}" CREATE "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-edit-create.txt
+IF WARN
+    TYPE T:iTidy-identity-edit-create.txt
+    QUIT 23
+ENDIF
+"{EXE}" EDIT "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-edit.txt
+IF WARN
+    TYPE T:iTidy-identity-edit.txt
+    ECHO "ERROR: in-place edit identity/content result failed"
+    QUIT 23
+ENDIF
+TYPE T:iTidy-identity-edit.txt
+"{EXE}" CLEAN "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-edit-clean.txt
+IF WARN
+    TYPE T:iTidy-identity-edit-clean.txt
+    QUIT 23
+ENDIF
+
+ECHO "Identity probe: swap pathname occupants"
+"{EXE}" CREATE "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-swap-create.txt
+IF WARN
+    TYPE T:iTidy-identity-swap-create.txt
+    QUIT 24
+ENDIF
+"{EXE}" SWAP "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-swap.txt
+IF WARN
+    TYPE T:iTidy-identity-swap.txt
+    ECHO "ERROR: swapped pathname identity result failed"
+    QUIT 24
+ENDIF
+TYPE T:iTidy-identity-swap.txt
+"{EXE}" CLEAN "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-swap-clean.txt
+IF WARN
+    TYPE T:iTidy-identity-swap-clean.txt
+    QUIT 24
+ENDIF
+
+ECHO "Identity probe: verify deliberate failure propagation"
+"{EXE}" CHECK "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-expected-failure.txt
+IF WARN
+ELSE
+    TYPE T:iTidy-identity-expected-failure.txt
+    ECHO "ERROR: expected failing identity probe returned success"
+    QUIT 21
+ENDIF
+TYPE T:iTidy-identity-expected-failure.txt
+
+ECHO "Identity probe passed"
+QUIT 0

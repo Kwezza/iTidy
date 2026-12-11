@@ -284,7 +284,7 @@ BOOL ExtractAndReadMarker(const char *archivePath, const char *lhaPath,
                         }
                     }
                 }
-                if (fib) FreeVec(fib);
+                if (fib) whd_free(fib);
                 UnLock(dirLock);
             }
             return FALSE;

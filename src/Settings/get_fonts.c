@@ -6,6 +6,7 @@
 #include <proto/dos.h>
 #include "get_fonts.h"
 #include "itidy_types.h"
+#include "../platform/platform.h"
 #include "../utilities.h"
 #include "../writeLog.h"
 //#include "file_directory_handling.h"
@@ -14,16 +15,17 @@ FontPref *fontPrefs = NULL;
 FontPref *getIconFont(void) {
 
     FontPref *ret;
-    //set to default topaz.font 8pt first just in case no font preferences are found
-    ret=defaultFont();
     // workbench 3.x font prefs
     if (does_file_or_folder_exist("ENV:sys/font.prefs", 0))
         ret = extractFonts("ENV:sys/font.prefs");
     // workbench 2.x font prefs
     else if (does_file_or_folder_exist("ENV:sys/wbfont.prefs", 0))
         ret = extractFonts("ENV:sys/wbfont.prefs");
+    else
+        ret = defaultFont();
     #ifdef DEBUG
-    append_to_log("Workbench Icon Font (getIconFont): %s, Size: %d\n", ret->name, ret->size);
+    if (ret)
+        append_to_log("Workbench Icon Font (getIconFont): %s, Size: %d\n", ret->name, ret->size);
     #endif
     return ret;
 }
@@ -33,7 +35,7 @@ FontPref *getIconFont(void) {
    Returns a newly allocated FontPref with name "topaz.font" and size 8. */
 FontPref *defaultFont(void) {
     FontPref *ret;
-    ret = (FontPref *)malloc(sizeof(FontPref));
+    ret = (FontPref *)whd_malloc(sizeof(FontPref));
     if (ret != NULL) {
         /* Copy default font name into ret->name */
         strncpy(ret->name, "topaz.font", sizeof(ret->name));
@@ -99,7 +101,7 @@ FontPref *extractFonts(const char *filename) {
                 }
                 fontName[j] = '\0';
 
-                selectedFont = (FontPref *)malloc(sizeof(FontPref));
+                selectedFont = (FontPref *)whd_malloc(sizeof(FontPref));
                 if (selectedFont != NULL) {
                     strncpy(selectedFont->name, fontName, sizeof(selectedFont->name));
                     selectedFont->name[sizeof(selectedFont->name) - 1] = '\0';

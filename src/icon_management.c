@@ -26,6 +26,7 @@
 #include "Settings/WorkbenchPrefs.h"
 #include "Settings/IControlPrefs.h"
 #include "layout_processor.h"
+#include "itidy_path_validate.h"
 #include "GUI/StatusWindows/main_progress_window.h"
 
 /* Console output abstraction - controlled by ENABLE_CONSOLE compile flag */
@@ -150,8 +151,8 @@ IconArray *CreateIconArrayFromPath(BPTR lock, const char *dirPath)
     struct FileInfoBlock *fib;      /* Points to embedded FIB in AnchorPath */
     IconSize iconSize = {0, 0};
     IconArray *iconArray = CreateIconArray();
-    char fullPathAndFile[512];
-    char fullPathAndFileNoInfo[512];
+    char fullPathAndFile[ITIDY_PATH_CAPACITY];
+    char fullPathAndFileNoInfo[ITIDY_PATH_CAPACITY];
     char fileNameNoInfo[128];
     char pattern[520];              /* Pattern string: "path/#?.info" */
     int textLength, fileCount = 0, maxWidth = 0;
@@ -357,7 +358,16 @@ IconArray *CreateIconArrayFromPath(BPTR lock, const char *dirPath)
          * we use GetFullPath() for consistency with existing code.
          * ============================================================
          */
-        GetFullPath(dirPath, fib, fullPathAndFile, sizeof(fullPathAndFile));
+        if (!GetFullPath(dirPath, fib, fullPathAndFile,
+                         sizeof(fullPathAndFile)))
+        {
+            log_error(LOG_ICONS,
+                      "Icon path is too long, refusing truncated target: %s\n",
+                      fib->fib_FileName);
+            itidy_process_record_error();
+            matchResult = MatchNext(anchorPath);
+            continue;
+        }
         
 #ifdef DEBUG
         log_debug(LOG_ICONS, "Full path to .info file: '%s'\n", fullPathAndFile);

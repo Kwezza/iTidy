@@ -27,6 +27,7 @@
 #include "writeLog.h"
 #include "icon_misc.h"
 #include "Settings/get_fonts.h"
+#include "itidy_path_validate.h"
 
 /* Forward declaration - defined in backup_paths.c */
 extern BOOL IsRootFolder(const char *path);
@@ -458,8 +459,8 @@ static BOOL GetParentPath(const char *path, char *parentPath, int bufferSize)
     }
     
     /* Copy path to output buffer */
-    strncpy(parentPath, path, bufferSize - 1);
-    parentPath[bufferSize - 1] = '\0';
+    if (!itidy_copy_normalized_path(path, parentPath, (size_t)bufferSize))
+        return FALSE;
     
     /* Find last '/' in the path */
     lastSlash = strrchr(parentPath, '/');
@@ -661,7 +662,7 @@ int repoistionWindow(char *dirPath, int winWidth, int winHeight,
     {
         /* WINDOW_POS_NEAR_PARENT: Position at bottom-right of parent icon */
         char parentPath[256];
-        char childIconPath[512];
+        char childIconPath[ITIDY_PATH_CAPACITY];
         folderWindowSize parentWindowInfo;
         UWORD parentViewMode;
         BOOL hasParent = FALSE;
@@ -759,7 +760,7 @@ int repoistionWindow(char *dirPath, int winWidth, int winHeight,
                     const char *lastSlash = strrchr(dirPath, '/');
                     const char *lastColon = strrchr(dirPath, ':');
                     const char *folderName;
-                    size_t parentLen;
+                    char childPath[ITIDY_PATH_CAPACITY];
                     
                     /* Determine the folder name (last path component) */
                     if (lastSlash != NULL && (lastColon == NULL || lastSlash > lastColon))
@@ -777,25 +778,25 @@ int repoistionWindow(char *dirPath, int winWidth, int winHeight,
                     
                     /* Build full path: parent/foldername.info */
                     /* Check if parent ends with ':' (root device) */
-                    parentLen = strlen(parentPath);
-                    if (parentLen > 0 && parentPath[parentLen - 1] == ':')
+                    if (!itidy_join_path(parentPath, folderName, childPath,
+                                         sizeof(childPath)) ||
+                        !itidy_build_info_path(childPath, childIconPath,
+                                               sizeof(childIconPath)))
                     {
-                        /* Root device - no separator needed */
-                        snprintf(childIconPath, sizeof(childIconPath), "%s%s.info", 
-                                 parentPath, folderName);
+                        log_error(LOG_GUI,
+                                  "Near Parent geometry icon path is too long: %s\n",
+                                  dirPath);
+                        childIconPath[0] = '\0';
                     }
                     else
-                    {
-                        /* Subdirectory - use / separator */
-                        snprintf(childIconPath, sizeof(childIconPath), "%s/%s.info", 
-                                 parentPath, folderName);
-                    }
-                    
-                    log_debug(LOG_GUI, "    Child icon path: '%s'\n", childIconPath);
+                        log_debug(LOG_GUI, "    Child icon path: '%s'\n",
+                                  childIconPath);
                 }
                 
                 /* Read child icon details (position and size) - pass NULL for text (not needed) */
-                hasChildIcon = GetIconDetailsFromDisk(childIconPath, &childIconDetails, NULL);
+                hasChildIcon = childIconPath[0] != '\0' &&
+                    GetIconDetailsFromDisk(childIconPath,
+                                           &childIconDetails, NULL);
                 
                 if (!hasChildIcon)
                 {
@@ -933,23 +934,7 @@ int repoistionWindow(char *dirPath, int winWidth, int winHeight,
 
     if (save_outcome != ITIDY_WRITE_YES)
     {
-        char folder_info_path[520];
-        BPTR folder_info_lock;
-        size_t path_length = strlen(dirPath);
-
-        if (path_length > 0 && dirPath[path_length - 1] == ':')
-        {
-            snprintf(folder_info_path, sizeof(folder_info_path),
-                     "%sDisk.info", dirPath);
-        }
-        else
-        {
-            snprintf(folder_info_path, sizeof(folder_info_path),
-                     "%s.info", dirPath);
-        }
-
-        folder_info_lock = Lock((STRPTR)folder_info_path, ACCESS_READ);
-        if (!folder_info_lock)
+        if (save_outcome == ITIDY_WRITE_NONE)
         {
             log_info(LOG_GUI,
                      "repoistionWindow: no saved drawer icon for %s, "
@@ -958,7 +943,6 @@ int repoistionWindow(char *dirPath, int winWidth, int winHeight,
             return 0;
         }
 
-        UnLock(folder_info_lock);
         if (save_outcome == ITIDY_WRITE_UNKNOWN)
         {
             log_error(LOG_GUI,

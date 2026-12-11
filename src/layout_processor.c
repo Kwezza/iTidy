@@ -99,6 +99,7 @@
 /* Backup system integration */
 #include "backups/backup_session.h"
 #include "backups/backup_catalog.h"
+#include "backups/protected_backup.h"
 #include "path_utilities.h"
 
 /* DefIcons icon creation system */
@@ -257,6 +258,9 @@ void itidy_init_process_result(iTidy_ProcessResult *result, const char *drawer)
 
 BOOL itidy_process_checkpoint(void)
 {
+    if (itidy_protected_backup_blocked())
+        return FALSE;
+
     if (g_process_cancelled)
         return FALSE;
 
@@ -313,14 +317,14 @@ void itidy_process_record_write(iTidy_WriteOutcome outcome)
     if (!g_process_result)
         return;
 
-    if (outcome == ITIDY_WRITE_YES)
-    {
-        g_process_result->committed_state = ITIDY_COMMITTED_YES;
-    }
-    else if (outcome == ITIDY_WRITE_UNKNOWN &&
-             g_process_result->committed_state == ITIDY_COMMITTED_NONE)
+    if (outcome == ITIDY_WRITE_UNKNOWN)
     {
         g_process_result->committed_state = ITIDY_COMMITTED_UNKNOWN;
+    }
+    else if (outcome == ITIDY_WRITE_YES &&
+             g_process_result->committed_state == ITIDY_COMMITTED_NONE)
+    {
+        g_process_result->committed_state = ITIDY_COMMITTED_YES;
     }
 
 #ifdef ITIDY_TEST_FAULTS
@@ -348,6 +352,12 @@ void itidy_process_record_icon_save(iTidy_WriteOutcome outcome)
         g_process_result->icon_save_failures++;
         g_process_result->errors++;
     }
+}
+
+void itidy_process_record_error(void)
+{
+    if (g_process_result)
+        g_process_result->errors++;
 }
 
 /*========================================================================*/
@@ -535,7 +545,7 @@ BOOL itidy_process_directory_sync(const char *drawer,
 
     success = ProcessDirectoryWithCurrentState();
 
-    if (g_process_cancelled)
+    if (g_process_cancelled && !itidy_protected_backup_blocked())
     {
         result->status = ITIDY_PROCESS_CANCELLED;
     }
@@ -1378,7 +1388,7 @@ static BOOL ProcessDirectoryRecursive(const char *path,
 {
     BPTR lock = 0;
     struct FileInfoBlock *fib = NULL;
-    char subdir[512];
+    char subdir[ITIDY_PATH_CAPACITY];
     BOOL success = TRUE;
     BOOL child_success;
     
@@ -1457,19 +1467,36 @@ static BOOL ProcessDirectoryRecursive(const char *path,
             {
                 /* Build subdirectory path */
                 /* Check if path ends with ':' (root device) - if so, don't add '/' */
-                if (path[strlen(path) - 1] == ':') {
-                    snprintf(subdir, sizeof(subdir), "%s%s", path, fib->fib_FileName);
-                } else {
-                    snprintf(subdir, sizeof(subdir), "%s/%s", path, fib->fib_FileName);
+                if (!itidy_join_path(path, fib->fib_FileName, subdir,
+                                     sizeof(subdir))) {
+                    log_error(LOG_GENERAL,
+                              "Recursive path too long for child: %s\n",
+                              fib->fib_FileName);
+                    PROGRESS_STATUS("Warning: Child path too long: %s",
+                                    fib->fib_FileName);
+                    success = FALSE;
+                    if (g_process_result)
+                        g_process_result->errors++;
+                    continue;
                 }
                 
                 /* Check if folder is hidden (no .info file) and skip if enabled */
                 if (prefs->skipHiddenFolders)
                 {
-                    char iconPath[520];
+                    char iconPath[ITIDY_PATH_CAPACITY];
                     BPTR iconLock;
                     
-                    snprintf(iconPath, sizeof(iconPath), "%s.info", subdir);
+                    if (!itidy_build_info_path(subdir, iconPath,
+                                               sizeof(iconPath)))
+                    {
+                        log_error(LOG_GENERAL,
+                                  "Recursive icon path too long for child: %s\n",
+                                  fib->fib_FileName);
+                        success = FALSE;
+                        if (g_process_result)
+                            g_process_result->errors++;
+                        continue;
+                    }
                     iconLock = Lock((STRPTR)iconPath, ACCESS_READ);
                     
                     if (!iconLock)

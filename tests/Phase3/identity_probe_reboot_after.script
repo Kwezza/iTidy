@@ -1,0 +1,25 @@
+.KEY EXE/A,DRAWER/A
+.BRA {
+.KET }
+
+FAILAT 100
+
+"{EXE}" CHECK "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-reboot-check.txt
+IF WARN
+    TYPE T:iTidy-identity-reboot-check.txt
+    ECHO "ERROR: identity did not survive reboot/remount"
+    QUIT 20
+ENDIF
+TYPE T:iTidy-identity-reboot-check.txt
+"{EXE}" RENAME "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-identity-reboot-rename.txt
+IF WARN
+    TYPE T:iTidy-identity-reboot-rename.txt
+    QUIT 21
+ENDIF
+"{EXE}" CLEAN "{DRAWER}" ITIDY_DISPOSABLE
+IF WARN
+    ECHO "ERROR: reboot identity cleanup failed"
+    QUIT 22
+ENDIF
+ECHO "IDENTITY_REBOOT_CHECK_COMPLETE"
+QUIT 0

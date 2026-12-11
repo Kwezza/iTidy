@@ -1,0 +1,27 @@
+Phase 3 GUI semantic comparison
+Date: 2026-12-10
+Environment: WinUAE Amiga, AmigaOS 3.2, Workbench 47.5, 686x538, 68000
+
+Inputs:
+  Phase 2 executable: Bin/Amiga/phase2-baseline/iTidy2
+  Phase 3 executable: Bin/Amiga/iTidy2/iTidy2
+  Two independently pristine copies of TestsIcons/test-icons
+  Identical v3 GUI presets: Recursive=YES, SortBy=DATE, Center Screen,
+  Folders First, creation OFF, backup OFF
+
+Observed:
+  Phase 2: 8 folders, 27 icons, 6 seconds, successful
+  Phase 3: 8 folders, 27 icons, 6 seconds, successful
+  Both displayed identical 4x2 root layout and 2x1 child layouts.
+
+Semantic .info comparison:
+  Compared 30 pairs with src/tests/test_icon_semantic_compare.c.
+  Compared DiskObject type/width/height/flags/position/stack, DrawerData,
+  DrawerData2, default tool, tool window, ToolTypes, classic plane data plus
+  plane-pick/on-off semantics, explicitly decoded classic images, complete
+  enhanced extension bytes, and decoded best enhanced image pixels, palettes,
+  transparency and frameless state.
+  Semantic mismatches: 0
+
+Raw hashes are not used as the acceptance criterion because serialized
+pointer marker fields can differ while the represented icon is identical.

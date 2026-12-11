@@ -33,7 +33,8 @@
 #include "dos/getDiskDetails.h"
 #include "icon_management.h"
 
-void GetFullPath(const char *directory, struct FileInfoBlock *fib, char *fullPath, int fullPathSize);
+BOOL GetFullPath(const char *directory, struct FileInfoBlock *fib,
+                 char *fullPath, int fullPathSize);
 int IsRootDirectorySimple(char *path);
 void removeInfoExtension(const char *input, char *output);
 int saveIconsPositionsToDisk(IconArray *iconArray);

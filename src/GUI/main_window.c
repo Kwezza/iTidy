@@ -67,6 +67,7 @@
 #include "layout_preferences.h"
 #include "layout_preferences_io.h"
 #include "layout_processor.h"
+#include "itidy_arexx_host.h"
 #include "writeLog.h"
 #include "gui_utilities.h"
 #include "../utilities.h"
@@ -1069,13 +1070,16 @@ BOOL handle_itidy_window_events(struct iTidyMainWindow *win_data)
     GetAttr(WINDOW_SigMask, win_data->window_obj, &signal);
     
     /* Wait for events */
-    wait_signals = Wait(signal | SIGBREAKF_CTRL_C);
+    wait_signals = Wait(signal | SIGBREAKF_CTRL_C | itidy_arexx_signal());
     
     /* Check for Ctrl-C */
     if (wait_signals & SIGBREAKF_CTRL_C)
     {
         return FALSE;
     }
+
+    if ((wait_signals & itidy_arexx_signal()) && !itidy_arexx_handle())
+        return FALSE;
     
     /* Handle window events */
     while ((result = RA_HandleInput(win_data->window_obj, &code)) != WMHI_LASTMSG)

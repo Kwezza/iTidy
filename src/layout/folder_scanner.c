@@ -27,6 +27,7 @@
 #include "layout/folder_scanner.h"
 #include "layout_preferences.h"
 #include "writeLog.h"
+#include "itidy_path_validate.h"
 
 /*========================================================================*/
 /* Configuration                                                          */
@@ -142,8 +143,8 @@ static BOOL CountFoldersRecursive(const char *path,
 {
     BPTR lock = 0;
     struct FileInfoBlock *fib = NULL;
-    char subdir[512];
-    BOOL success = FALSE;
+    char subdir[ITIDY_PATH_CAPACITY];
+    BOOL success = TRUE;
     
     /* Safety check: prevent infinite recursion */
     if (depth > MAX_RECURSION_DEPTH)
@@ -184,24 +185,31 @@ static BOOL CountFoldersRecursive(const char *path,
             if (fib->fib_DirEntryType > 0)
             {
                 /* Build subdirectory path */
-                if (path[strlen(path) - 1] == ':')
+                if (!itidy_join_path(path, fib->fib_FileName, subdir,
+                                     sizeof(subdir)))
                 {
-                    /* Root device - no slash needed */
-                    snprintf(subdir, sizeof(subdir), "%s%s", path, fib->fib_FileName);
-                }
-                else
-                {
-                    /* Subdirectory - add slash separator */
-                    snprintf(subdir, sizeof(subdir), "%s/%s", path, fib->fib_FileName);
+                    log_error(LOG_GENERAL,
+                              "Pre-scan child path too long: %s\n",
+                              fib->fib_FileName);
+                    success = FALSE;
+                    continue;
                 }
                 
                 /* Check if folder is hidden (no .info file) and skip if enabled */
                 if (prefs->skipHiddenFolders)
                 {
-                    char iconPath[520];
+                    char iconPath[ITIDY_PATH_CAPACITY];
                     BPTR iconLock;
                     
-                    snprintf(iconPath, sizeof(iconPath), "%s.info", subdir);
+                    if (!itidy_build_info_path(subdir, iconPath,
+                                               sizeof(iconPath)))
+                    {
+                        log_error(LOG_GENERAL,
+                                  "Pre-scan icon path too long: %s\n",
+                                  fib->fib_FileName);
+                        success = FALSE;
+                        continue;
+                    }
                     iconLock = Lock((STRPTR)iconPath, ACCESS_READ);
                     
                     if (!iconLock)
@@ -217,10 +225,10 @@ static BOOL CountFoldersRecursive(const char *path,
                 CountFoldersRecursive(subdir, prefs, folderCount, depth + 1);
             }
         }
-        success = TRUE;
     }
     else
     {
+        success = FALSE;
         log_warning(LOG_GENERAL, "CountFoldersRecursive: Examine() failed for: %s\n", path);
     }
     

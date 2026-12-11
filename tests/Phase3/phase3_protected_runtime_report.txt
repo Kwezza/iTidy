@@ -1,0 +1,107 @@
+Phase 3 protected backup runtime report
+=======================================
+Date: 11 December 2026
+
+Guest and mutation boundary
+---------------------------
+Registered target: Amiga, 192.168.11.100
+Role: authorised disposable WinUAE clone
+OS: AmigaOS 3.2, Workbench 47.5, Kickstart 47.102
+CPU: 68000, no FPU
+Writable copied guest volumes: DH0:/Workbench: 440M and DH1:/Work: 14G
+Host share excluded from destructive tests: pc1: 474G
+Installed filesystem modules visible in L:: FastFileSystem 47.4 and
+pfs3aio 19.2. The active DH1 handler could not be read from the older
+amigentd/RDB interface, so no handler/version scope is advertised.
+The copied HDF host path was not required to perform the guest-disk tests.
+
+Authoritative executable identities
+-----------------------------------
+Release: 539,104 bytes
+SHA-256: 458AE8B3F4740DCC4068ED79D6E6512C6A604ECABB32AB5CAD72639B747C94BA
+Fault: 542,924 bytes
+SHA-256: 5053826A144168DB878CA340A1ACEC8941EF7B3D7E87C43CB68574B52A85A812
+Identity probe: 14,340 bytes
+SHA-256: 92632ED990FA274F7B4E29D58C8A60CE7EFA080771DE26C5816E1D778E04568F
+
+Identity and native script evidence
+-----------------------------------
+- identity_probe.script returned RC 0.
+- MakeLink and SameLock passed for creation, rename and verification.
+- Different and byte-identical pathname replacements were distinguished.
+- Swapping two pathname occupants preserved the private object's identity
+  at its new name.
+- In-place edit retained object identity while both hard-link names showed
+  the new byte.
+- The private link survived a real clone reboot/remount and CHECK returned
+  RC 0.
+- identity_probe_failure.script observed a failing wrapper and confirmed no
+  success conclusion was printed.
+
+Publication guard evidence
+-------------------------
+- An exclusive destination lock blocked a competing Rename with IoErr 202,
+  but the guard holder's own Rename also failed.
+- An exclusive parent-directory lock did not prevent pathname replacement
+  in a separate process.
+- For an absent destination, conditional Rename preserved the competing
+  occupant and the holder reported CONFLICT.
+- Therefore the strict present-path guard is unavailable on this handler.
+  Release support remains closed; a quiescence attestation was not used as
+  a weaker replacement.
+
+Backup/publication faults
+------------------------
+The retained fault script returned RC 0 for:
+ORIGINAL_CAPTURED, LHA_COMMAND, LHA_MEMBER_MISSING, LHA_MEMBER_CORRUPT,
+INTENT_FLUSHED, PROTECTION_CLEARED_BEFORE_MOVE, PUBLISHED_UNRECORDED,
+PUBLISHED_RECORDED and TERMINAL.
+
+Pre-mutation failures reported FAILED with COMMITTED=NONE and unchanged
+alpha.info. Protection and publication uncertainty reported
+COMMITTED=UNKNOWN. A valid fault build run completed with STATUS=SUCCESS,
+RC=0 and COMMITTED=YES.
+
+These nine publication/capture points were rerun sequentially with the
+final 542,924-byte fault binary on one pristine reset fixture.
+
+Restore evidence
+----------------
+- Release GUI selected a protected manifest as Protected and rejected
+  restoration before staging; target alpha.info MD5 remained
+  e0fdff8ac9ace14cafbb8ad9819a1244, restore.txt MD5 remained
+  e849413612ecad8005bda114c9afc541 and the complete target listing and
+  protection flags were unchanged.
+- RESTORE_PARSED, RESTORE_AFTER_HOLD,
+  RESTORE_PROTECTION_CLEARED and RESTORE_AFTER_PUBLICATION were exercised.
+- Hold failure rolled back to the run-owned state.
+- Delete-protected original state was restored with bytes matching
+  MD5 a7ec8e0e968cfa28f6a9e5bb99dd3881 and final protection ----rwe-.
+- A post-publication retry recognised recovery identity and completed
+  without overwriting an unexpected occupant.
+- The final 542,924-byte fault binary repeated RESTORE_AFTER_PUBLICATION,
+  published the reconstructed original and then completed its retry.
+- WINDOWS and ICONS restore both completed on copied fixtures. The ICONS
+  fixture retained the current drawer geometry/view state while restoring
+  the original icon content.
+
+Regression evidence
+-------------------
+Host path, image, icon, ColorIcon, unified decode and terminal-result suites
+passed. Clean sequential VBCC 68000 release and fault builds passed. All
+tested fault/permission tokens were absent from release output and present
+only in the isolated fault binary. The final native CLI contract returned
+RC 0 and verified success, duplicate rejection and release BACKUP rejection.
+git diff --check passed at the retained worktree review boundary.
+
+Supported scope and completion
+------------------------------
+Advertised protected filesystem scope: none.
+Phase 3 protected support is not complete because the strict present-path
+publication guard remains unavailable on the tested copied-disk handler.
+The release gate stays closed and unsupported targets fail before mutation.
+Uncompleted release-capability evidence includes an approved handler scope,
+guarded competing-writer present replacement, separate backup/target
+volumes, full WBDISK/DefIcons/empty-drawer recovery, and the complete legacy
+catalog/marker compatibility matrix. These remain test requirements, not
+supported guarantees.

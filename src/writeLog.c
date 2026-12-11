@@ -234,7 +234,7 @@ static void clean_logs_directory(void) {
     memset(anchor, 0, sizeof(struct AnchorPath) + 512);
     
     anchor->ap_BreakBits = 0;
-    anchor->ap_Strlen = 0;
+    anchor->ap_Strlen = 512;
     
     result = MatchFirst(pattern, anchor);
     while (result == 0) {
@@ -248,7 +248,7 @@ static void clean_logs_directory(void) {
     }
     
     MatchEnd(anchor);
-    FreeVec(anchor);
+    whd_free(anchor);
 }
 
 /*---------------------------------------------------------------------------*/

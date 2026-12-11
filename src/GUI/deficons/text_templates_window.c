@@ -1128,7 +1128,7 @@ static void handle_wbinfo(TextTemplatesWindow *win)
     char command[512];
     char full_path[256];
     BPTR lock;
-    struct RxsLib *RexxSysBase_local = NULL;
+    struct RxsLib *RexxSysBase = NULL;
     struct MsgPort *wb_port;
     struct MsgPort *reply_port;
     struct RexxMsg *rxmsg;
@@ -1238,8 +1238,8 @@ static void handle_wbinfo(TextTemplatesWindow *win)
     log_info(LOG_GUI, "TextTemplates: sending WB ARexx command: %s\n", command);
 
     /* Open rexxsyslib.library locally */
-    RexxSysBase_local = (struct RxsLib *)OpenLibrary("rexxsyslib.library", 0);
-    if (!RexxSysBase_local)
+    RexxSysBase = (struct RxsLib *)OpenLibrary("rexxsyslib.library", 0);
+    if (!RexxSysBase)
     {
         show_info_req(win->window, "WB Information",
                       "Failed to open rexxsyslib.library.\n"
@@ -1254,7 +1254,7 @@ static void handle_wbinfo(TextTemplatesWindow *win)
 
     if (!wb_port)
     {
-        CloseLibrary((struct Library *)RexxSysBase_local);
+        CloseLibrary((struct Library *)RexxSysBase);
         show_info_req(win->window, "WB Information",
                       "Workbench ARexx port not found.\n\n"
                       "Workbench must be running with ARexx\n"
@@ -1267,7 +1267,7 @@ static void handle_wbinfo(TextTemplatesWindow *win)
     reply_port = CreateMsgPort();
     if (!reply_port)
     {
-        CloseLibrary((struct Library *)RexxSysBase_local);
+        CloseLibrary((struct Library *)RexxSysBase);
         show_info_req(win->window, "WB Information",
                       "Failed to create reply port.", REQIMAGE_ERROR);
         return;
@@ -1277,7 +1277,7 @@ static void handle_wbinfo(TextTemplatesWindow *win)
     if (!rxmsg)
     {
         DeleteMsgPort(reply_port);
-        CloseLibrary((struct Library *)RexxSysBase_local);
+        CloseLibrary((struct Library *)RexxSysBase);
         show_info_req(win->window, "WB Information",
                       "Failed to create ARexx message.", REQIMAGE_ERROR);
         return;
@@ -1288,7 +1288,7 @@ static void handle_wbinfo(TextTemplatesWindow *win)
     {
         DeleteRexxMsg(rxmsg);
         DeleteMsgPort(reply_port);
-        CloseLibrary((struct Library *)RexxSysBase_local);
+        CloseLibrary((struct Library *)RexxSysBase);
         show_info_req(win->window, "WB Information",
                       "Failed to create ARexx arg string.", REQIMAGE_ERROR);
         return;
@@ -1323,7 +1323,7 @@ static void handle_wbinfo(TextTemplatesWindow *win)
         DeleteArgstring(rxmsg->rm_Args[0]);
     DeleteRexxMsg(rxmsg);
     DeleteMsgPort(reply_port);
-    CloseLibrary((struct Library *)RexxSysBase_local);
+    CloseLibrary((struct Library *)RexxSysBase);
 
     log_info(LOG_GUI, "TextTemplates: WB Info command sent for def_%s\n", type_token);
 }

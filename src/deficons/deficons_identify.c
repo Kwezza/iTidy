@@ -37,6 +37,9 @@ static struct MsgPort *g_deficons_port = NULL;
 /* RexxSysBase library handle */
 static struct RxsLib *g_RexxSysBase = NULL;
 
+/* Bind the VBCC inline calls to the library opened by this client. */
+#define RexxSysBase g_RexxSysBase
+
 /* Extension cache for performance */
 static ExtensionCacheEntry *g_extension_cache = NULL;
 static int g_extension_cache_count = 0;

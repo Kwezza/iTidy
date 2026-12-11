@@ -1,0 +1,92 @@
+Phase 3 protected fault matrix
+==============================
+
+Run only in the dedicated disposable guest and with a source-current
+TESTFAULTS=1 build. Set ENV:ITIDY_TEST_ALLOW_PROTECTED to
+ITIDY_DISPOSABLE to permit the protected path in that fault build only.
+For restore, set ENV:ITIDY_TEST_PROTECTED_QUIESCENT to the same token
+after all competing access has stopped. Set
+ENV:ITIDY_TEST_PROTECTED_FAULT to one value per run, use a pristine
+fixture, and clear the variables before the next case.
+Every case must record the command, result line, RC, journal, archive
+listing, target tree bytes/protection and guest debug output.
+
+ORIGINAL_CAPTURED
+  Expected: the original/evidence copy exists in the protected run but no
+  ORIGINAL record or target icon change is committed. Result must stop
+  before the target write.
+
+LHA_COMMAND
+  Expected: the original copy is staged, the LhA command is deliberately
+  failed, no archive/member is accepted and no ORIGINAL record or target
+  write is committed.
+
+LHA_MEMBER_MISSING
+  Expected: archive creation returns, but exact-member verification fails
+  on a deliberately missing extracted member. No target write is allowed.
+
+LHA_MEMBER_CORRUPT
+  Expected: the extracted member bytes are deliberately corrupted and
+  fail the CRC/size gate. No target write is allowed.
+
+INTENT_FLUSHED
+  Expected: original-state and durable after-state intent exist, but the
+  destination remains in its before state. Restoration is already
+  satisfied or can be retried without deleting an unrelated occupant.
+
+PROTECTION_CLEARED_BEFORE_MOVE
+  Expected: the INTENT is durable and the verified original is left with
+  only its temporary write/delete bits cleared. The target remains
+  identity-linked and protection-only recovery must restore the original
+  protection without changing bytes.
+
+PUBLISHED_UNRECORDED
+  Expected: target publication is visible, the evidence link identifies
+  the run-owned object, and PUBLISHED is absent. Outcome is UNKNOWN.
+  Recovery may proceed because intent, identity and after-state agree.
+
+PUBLISHED_RECORDED
+  Expected: PUBLISHED is durable and target state is verified. The fault
+  build reports UNKNOWN because it interrupts after confirmation; a
+  retry/recovery must use evidence rather than the success text.
+
+TERMINAL
+  Expected: all completed writes are represented, but terminal
+  finalisation failed. Outcome is uncertain and the usable run reference
+  remains available.
+
+RESTORE_PARSED
+  Expected: protected journal and recovery journal were validated, but no
+  destination or recovery-evidence mutation occurred.
+
+RESTORE_AFTER_HOLD
+  Expected: the run-owned destination was temporarily moved, then put
+  back. The invocation reports failure without losing or replacing it.
+
+RESTORE_PROTECTION_CLEARED
+  Expected: a verified run-owned output has only its temporary
+  delete-protection change. Retry must recognize that state, finish the
+  restoration and restore final protection.
+
+RESTORE_AFTER_PUBLICATION
+  Expected: the reconstructed destination was published and matches the
+  recovery evidence. The invocation reports an interrupted/partial
+  outcome, while a second quiescent retry recognizes the completed item.
+
+The release executable must not contain either attestation variable, the
+fault-selection variable or any point strings above. Unsupported release
+configurations continue to reject BACKUP=YES before run allocation.
+
+The retained invocation for each preflight/publication fault is:
+
+  Execute Tests/Phase3/protected_fault.script
+      EXE=<fault-build> DRAWER=<fresh-fixture>
+      FAULT=<point> COMMITTED=NONE CHANGED=NO
+
+Use COMMITTED=UNKNOWN and CHANGED=YES for PUBLISHED_UNRECORDED,
+PUBLISHED_RECORDED and TERMINAL. The script asserts the RC/status and
+target MD5 relationship. Restore faults are invoked after selecting the
+same run through the protected restore UI and require separate
+machine-readable journal/evidence assertions.
+PROTECTION_CLEARED_BEFORE_MOVE uses COMMITTED=UNKNOWN and CHANGED=NO
+because only the run-owned target metadata changed.

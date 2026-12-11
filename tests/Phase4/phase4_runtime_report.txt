@@ -1,0 +1,130 @@
+iTidy2 Phase 4 runtime evidence - 11 December 2026
+
+Status: The focused Phase 4 follow-up checks below passed. Phase 3 and
+protected backup/restore release work remain open; see the limitations.
+
+Final candidate: phase4bin/iTidy2, 551296 bytes, SHA-256
+D9AF81758817AB319998B29BC18BAEB186D09F5C4A62458FBAA734D6253DD74D.
+Built from this worktree with `make -B OUT_DIR=phase4build BIN_DIR=phase4bin`.
+Configuration: VBCC +aos68k, -cpu=68000 -O2 -size -final, CONSOLE=0,
+MEMTRACK=0, TESTFAULTS=0. The guest RAM:Phase4/iTidy2 was copied back and
+its SHA-256 matched the candidate. Existing release and fault binaries were
+not overwritten: their respective SHA-256 values remain 458AE8B3F4740DCC
+4068ED79D6E6512C6A604ECABB32AB5CAD72639B747C94BA and 5053826A144168DB
+878CA340A1ACEC8941EF7B3D7E87C43CB68574B52A85A812.
+
+Guest and safety: authorised Amigent target "Amiga", WinUAE 68000, AmigaOS
+3.2, Workbench 47.5, Kickstart 47.102 and rexxsyslib 47.2. Windows Restart
+Manager showed the running WinUAE process holding the disposable HDF, not
+the original. pc1: exposes the host C:\Amiga tree and is NOT disposable.
+All new guest files and fixtures were confined to RAM:Phase4.
+
+Personally executed against the final candidate:
+- GCC focused dispatcher test passed, including available/unavailable
+  distinctions, malformed input, bounded output and result-buffer failure.
+- `RX RAM:Phase4/discovery.rexx` passed with a default GUI host, testing exact
+  VERSION, HELP, CAPABILITIES, GETSTATUS and initial GETRESULT fields; case,
+  quoting, malformed/unknown and planned commands. Idle QUIT returned OK.
+- `message_client` plus `messages.rexx` passed controlled genuine ARexx
+  forwarding tests: invalid action, flags, count, null/extra arguments,
+  embedded NUL, no-result request and generic short message.
+- `queue_client` plus three ordered `queue_caller.rexx` jobs returned RC 0:
+  the QUIT reply was OK, both subsequent queued requests returned RC 21, and
+  the host port disappeared. One earlier invocation omitted the FIRST
+  argument and correctly failed its caller assertion; the ordered rerun passed.
+- `cycles.rexx` ran one warm-up and five measured start/stop cycles. Every
+  initial GETRESULT was STATUS=NONE and every QUIT was OK; the port vanished
+  each time. Warm free memory was 6404488 bytes and final free memory was
+  6403448 bytes, within the script's 128 KiB tolerance.
+- `cli_contract.rexx` passed on an empty RAM drawer with no ITIDY host.
+  CLI TIDY returned its exact success record; BACKUP=YES returned RC 12 and
+  COMMITTED=NONE. The port was absent before and after each CLI invocation.
+- GUI close and Ctrl-C each removed the registered port. An Advanced Settings
+  window delayed `modal_caller.rexx` until the window closed, after which the
+  job completed RC 0. No busy-time processing was added.
+- Default and overridden duplicate ports produced occupied-name requesters,
+  while the original hosts still answered VERSION. An invalid port produced
+  an invalid-name diagnostic. A Workbench tool icon with
+  PORT=ITIDY.PHASE4WB registered and replied to QUIT.
+- The release binary lacks ITIDY_TEST_ALLOW_PROTECTED,
+  ITIDY_TEST_PROTECTED_FAULT, ITIDY_TEST_ICON_WRITE_FAULT,
+  ITIDY_TEST_FOLDER_WRITE_FAULT, ITIDY_TEST_CANCEL_AFTER_WRITE and
+  ITIDY_TEST_PROTECTED_QUIESCENT. The release predicate remains false for
+  every filesystem. The protected-restore gate remains in place.
+
+Additional personally executed checks on the immediately preceding candidate
+CB7D872E6C154748A6ABC59F6183925818DAC835F6BDAEA5036BAB07E8D931D1
+(551180 bytes): after a duplicate-name failure the second GUI opened Advanced
+Settings. Two near-simultaneous launches on the same override produced one
+host and one occupied-name requester. An invalid port produced a diagnostic.
+The concurrency wrapper remained listed as running after both windows closed,
+even after a targeted Ctrl-C; therefore its own exit status was not verified.
+This is not proof of an exactly simultaneous registration race. That candidate
+also passed the message, queue, modal, CLI and cycle tests.
+
+Earlier candidate evidence and the font-ownership shutdown fix are in
+docs/DevLog.md. Results from older binaries are not attributed to the final
+candidate. Native test clients are built with `vc +aos68k -cpu=68000 -c99
+-O2 -o <output> <source> -lamiga -lauto`; stage them and the scripts in
+RAM:Phase4. Only use the dedicated ITIDY.PHASE4 test port for malformed
+messages. The controlled queue client requires FIRST, SECOND and THIRD
+callers, started in that order.
+
+Follow-up, personally executed on 11 December 2026:
+- `cycles.rexx 30` completed RC 0 against the D9AF candidate. Warm memory was
+  6398264 bytes; every measured cycle 1 through 30 reported 6396200 bytes.
+  The one-time 2064-byte drop did not continue. Per-cycle observations are in
+  cycles_30_results.txt. The updated test permits at most 16384 bytes total
+  loss and records each measurement; this does not prove all leaks absent.
+- A native 68000 harness compiled the production host source with
+  ITIDY_AREXX_HOST_TEST, replacing only selected library/port/result calls
+  and adding a barrier immediately before the Forbid registration section.
+  `NO_LIBRARY`, `NO_PORT` and `NO_REXX` each returned RC 0 after asserting
+  the exact diagnostic, no public host signal, and balanced successful
+  library/port acquisitions. These are injected failures, not removal of
+  system libraries or stopping the guest's shared RexxMast.
+- With the same harness in RESULT mode, fault_quit.rexx asserted that the
+  first result allocation failed, QUIT returned RC 20, and the port remained
+  present. VERSION then returned the exact string and a second QUIT returned
+  OK. The harness checked three replies, original argument contents and
+  result ownership/RC for each reply, then exited RC 0.
+- `RX RAM:Phase4/concurrent.rexx` returned RC 0. Its native coordinator
+  launched two independent processes, held both immediately before the
+  production registration critical section, released them together, and
+  checked one winner, one occupied-name loser, and port removal after both
+  completed host cleanup. The replacement wrapper itself exited normally.
+  This tests the same host source with a test-only pre-Forbid barrier, not
+  two complete GUI applications at the exact same CPU instruction.
+- The D9AF candidate's GUI tidied two RAM fixture icons: the progress window
+  reported two processed and successful completion; alpha.info MD5 changed
+  from 4cc2593947c2f515001be7a6364ba26a to
+  2e1a2947d3e1c72b795dd52a6c74b209, and beta.info changed from
+  0fa237f02d917411431d5c3f67345004 to
+  02d25d750b90c59defbec70845011af6.
+- With a RAM-only GUI preset enabling icon creation, the D9AF candidate
+  processed the same disposable drawer, reported one new icon and three
+  processed, and created uniconed.txt.info (473 bytes, MD5
+  a7e022ee4ad64ee2ab738d767840db5e). Its icons log recorded an outgoing
+  DefIcons query for that exact file and an `ascii` reply.
+- The D9AF candidate's template editor opened Workbench Information for a
+  RAM-only copy of def_ascii.info. The window title identified
+  RAM Disk:Phase4/Icons/def_ascii and was cancelled without saving.
+- Clean release rebuild after adding the guarded test seams: 551296 bytes,
+  SHA-256 94593792897C525B9390743C84C370860933416C447B1B3410BC08F83F7621B4.
+  Comparison with the D9AF runtime candidate found exactly 23 differing
+  bytes, all in seven embedded build-time strings. No test hooks or
+  protected-fault markers were present in that release output. The original
+  release and fault binaries were not overwritten.
+
+The final native harness SHA-256 is
+9231A86E8D04ECF1010B03CB7942EE4468DDC8A414B150F6D71AC7FBFD225167.
+Build it using `vc +aos68k -cpu=68000 -c99 -O2 -size
+-DITIDY_AREXX_HOST_TEST -Isrc -o <output> tests/Phase4/host_harness.c
+src/itidy_arexx_host.c src/itidy_arexx_commands.c -lamiga -lauto`.
+The original Execute-based concurrent.script hung in the job wrapper; the
+replacement concurrent.rexx completed with a checked native RC.
+
+Limitations: More modal requesters can delay host service. Protected restore
+refusal was not rerun in this follow-up; its existing fail-closed gate is
+unchanged. Phase 3 and API section 18 remain open. No protected backup/restore
+release gate may be weakened; no Phase 5 commands or live sync are implemented.

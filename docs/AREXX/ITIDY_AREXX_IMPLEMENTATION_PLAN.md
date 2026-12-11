@@ -1,6 +1,6 @@
 # iTidy ARexx implementation plan
 
-**Implementation plan and progress · Updated 10 December 2026**
+**Implementation plan and progress · Updated 11 December 2026**
 
 Implement the incoming `ITIDY` ARexx host in iTidy2 first, then backport the supported common commands to original iTidy. The [ARexx and CLI specification](ITIDY_AREXX_API.md) defines the proposed public behaviour. Use synchronous command execution and keep one active processing operation per instance. The first useful workflow is discovery, preset selection, one `TIDY` call and retrieval of its terminal result.
 
@@ -21,7 +21,7 @@ Implement the incoming `ITIDY` ARexx host in iTidy2 first, then backport the sup
 
 ## 2. Extract a shared, synchronous processing entry point
 
-**Status.** Implemented in the working tree and exercised in WinUAE according to the implementation report. The exit check stays open for review fixes and the side-by-side baseline comparison.
+**Status.** Implemented and retained. The five Phase 2 review fixes are complete, with host/build and targeted WinUAE evidence recorded in [the developer log](../DevLog.md#10-december-2026). Ordinary-layout, DefIcons and parsed `.info` semantic comparisons are complete. Raw `.info` hash differences were traced to ignored serialized pointer markers.
 
 - Keep the existing layout, icon saving and DefIcons processing code. Make the operation accept a validated snapshot of settings, a target drawer and resolved environment metrics. Where the engine still consumes global state, bound its lifetime to the call and restore the previous state on every exit. Keep GUI preferences separate from staged ARexx settings.
 - Reuse the existing preset loader and serializer through a small callable interface. Validate the complete snapshot before processing. Load a staged preset atomically and enforce explicit persistence for `SAVEPRESET`. Keep the command and option definitions in one place per edition so validation, `HELP` and `CAPABILITIES` agree.
@@ -37,26 +37,70 @@ Implement the incoming `ITIDY` ARexx host in iTidy2 first, then backport the sup
 ### Validation to date
 
 - The implementation report records a clean VBCC build and WinUAE runs for the single drawer, recursion, the empty drawer, DefIcons creation and replacement, preset round trips, legacy layout backup, and a normal run after failure and cancellation. A temporary private test exercised operation without a progress window. Follow-up WinUAE tests covered cancellation before and after representative writes and the outcome pairs `FAILED/NONE`, `FAILED/UNKNOWN` and `PARTIAL/YES`.
-- The review independently reran the GCC path-boundary test, checked `git diff --check` and matched the workspace executable to SHA-256 `43BE6761688D7D678F493C4BD955C23235B70ED292D1F66CC573D28674CA8584`. WinUAE measurements above are from the implementation report.
+- The review independently reran the GCC path-boundary test and checked `git diff --check`. Its historical pre-fix executable hash was `43BE6761688D7D678F493C4BD955C23235B70ED292D1F66CC573D28674CA8584`; the authoritative clean post-fix release is 497,120 bytes with SHA-256 `1E30FA6A9C17DA7DDDAE89AC0805C7C9EF3D8B04F5698772DCADBA7F89C45B6C`.
 
 ### Before the CLI starts using this entry point
 
-- Resolve recursive geometry path bounds, missed replacement and uncertain geometry errors, the cancellation check before post-order drawer icon creation, and loading legacy GlowIcons presets with a harmonised flag and stored value 256. Remove or isolate fault-enabled build outputs before release. [Outstanding Phase 2 issues](ITIDY_AREXX_API.md#17-outstanding-phase-2-issues)
-- Compare both binaries on identical fixtures, presets and Workbench metrics. The reported Phase 2 repeat was stable, but its post-save icon hashes and DefIcons grid differed from Phase 1. Verify root geometry on a disposable volume with its own `Disk.info`. [Remaining baseline comparisons](ITIDY_AREXX_API.md#remaining-baseline-comparisons)
+- The recursive path, replacement/uncertainty, cancellation, legacy palette and build-isolation findings are resolved and runtime-checked. Fault output is isolated outside the release destination. [Resolved Phase 2 issues](ITIDY_AREXX_API.md#17-outstanding-phase-2-issues)
+- Phase 1 and the fixed release produced identical ordinary icon coordinates/drawer geometry and matching DefIcons grids on timestamp-identical inputs. Parsed DiskObject metadata, ToolTypes, decoded pixels/palettes and frameless state also matched; raw pointer-marker bytes differ. A dedicated `RAD:` volume completed successfully while mutating its own `Disk.info`. [Remaining baseline comparisons](ITIDY_AREXX_API.md#remaining-baseline-comparisons)
 
 ## 3. Prove the noninteractive processing path through CLI
 
-**Status.** Planned. The working tree does not expose CLI `TIDY`, target overrides or protected backup handling.
+**Status.** In progress. The working tree exposes the synchronous CLI `TIDY`, strict
+per-operation option/preset resolution, headless target metrics and native terminal result/RC handling. Protected
+backup/recovery mechanisms exist but are not enabled or advertised: the
+identity requirement is not yet verified, so release builds reject `BACKUP=YES`
+on every filesystem before target mutation with `DEPENDENCY_UNAVAILABLE`.
+
+### Protected work completed
+
+- Added structured protected failure categories, a version 2 run manifest,
+  per-path original identity, repeated INTENT chains and verified PUBLISHED
+  records.
+- Added exact LhA member extraction and CRC/protection checks, immutable
+  archives, checked staging and publication, target/run scope validation,
+  and checked temporary protection unwind.
+- Routed layout, geometry, parent-side/volume icons, image saves and
+  DefIcons creation/replacement through the protected boundary.
+- Added guarded WINDOWS/ICONS restore with explicit quiescence confirmation,
+  strict journal parsing, torn-tail handling and a separate `recovery.txt`
+  evidence journal for interrupted restore retries.
+- Added a standalone 68000 identity probe plus disposable-only `TESTFAULTS`
+  attestations and retained fault points. These strings are absent from the
+  release executable.
+
+No filesystem is allowlisted. Native copied-guest tests now cover identity,
+backup/publication faults, restore interruptions and retry, delete-protected
+originals and both restore modes. On the tested DH1 handler, an exclusive
+target lock blocks competitors but prevents iTidy's own rename, while an
+exclusive parent lock does not prevent competing pathname replacement. Release
+BACKUP and protected restore therefore remain fail-closed pending a real
+conditional guard.
 
 - Route a processing CLI invocation before GUI-only startup. Audit the current Workbench version check, ReAction startup, library initialisation, preference resolution and requester paths. Keep the supported OS requirements explicit. Verify plain disk-only processing without a Workbench screen or RexxMast.
 - Resolve target screen dimensions, depth and actual icon-label font metrics without changing Workbench. Share target overrides, dependency checks and result formatting with the future ARexx dispatcher. The one-shot CLI prints its result before returning and does not register the incoming host.
 - Implement protected backup handling at the shared write boundary and integrate restore with the existing backup reader. Cover layout writes and DefIcons paths before the first mutation. Keep the existing legacy restore route. Treat protected backup as a release capability only after the final filesystem and recovery tests pass. If a protected write cannot be guaranteed, reject it before target mutation. [Startup](../../src/main_gui.c#L641) · [Protected backup contract](ITIDY_AREXX_API.md#agreed-scripted-guarantee-for-backupyes)
 
-**Exit check.** A noninteractive CLI call completes synchronously with the expected saved output and exit status. Invalid settings, missing dependencies and backup failures cannot fall through to unprotected writes or a requester.
+**Exit check.** The noninteractive CLI has completed synchronously with saved
+empty-drawer geometry and one-icon output, a machine-readable result and native
+RC. Invalid settings, missing resources and `BACKUP=YES` currently fail before
+mutation and cannot fall through to a requester. Phase 3 remains open because
+the protected filesystem identity/interruption/restore release cases have not
+passed and live Workbench synchronisation remains out of scope.
 
 ## 4. Register the incoming ARexx host and prove its lifecycle
 
-**Status.** Planned. The incoming `ITIDY` port and dispatcher have yet to be implemented.
+**Status.** Implemented; the Phase 4 discovery and lifecycle exit checks have
+targeted host and disposable 68000 runtime evidence. The incoming `ITIDY` port and optional `PORT`
+override, six discovery/lifecycle commands, main-loop signal and queue-draining
+shutdown are present. No settings, processing, recovery, cancellation, progress
+or live-sync command is advertised. Nested GUI/modal loops and processing defer
+incoming requests until the main loop resumes. Native GUI regressions covered
+tidying, DefIcons and Workbench Info. A test-only host harness exercised
+allocation and dependency failure paths and synchronized registration; it did
+not remove shared guest dependencies. Thirty measured cycles had no continuing
+decrease. See [runtime report](../../tests/Phase4/phase4_runtime_report.txt)
+and [DEV-022](../DevLog.md#11-december-2026). Phase 3 and section 18 remain open.
 
 - Add the GUI-hosted public port with default name `ITIDY` and the optional approved override. Register without taking over an occupied name. If hosting fails, the regular GUI remains usable and the host failure is diagnosable.
 - Integrate the port signal with the GUI event loop and audit secondary windows and modal waits. Start with `VERSION`, `HELP`, `CAPABILITIES`, `GETSTATUS` and the empty state of `GETRESULT`. Validate incoming command messages and ARexx result ownership before adding writes. Handle `QUIT` when idle and send its reply before shutdown.

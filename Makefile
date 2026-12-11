@@ -35,8 +35,14 @@ endif
 
 ifeq ($(TESTFAULTS),1)
     TESTFAULTS_FLAG = -DITIDY_TEST_FAULTS
+    BUILD_VARIANT = -faults
+    TEST_LABEL = fault-enabled
+    BIN_DIR = Bin/Amiga/iTidy2-faults
 else
     TESTFAULTS_FLAG =
+    BUILD_VARIANT =
+    TEST_LABEL = release
+    BIN_DIR = Bin/Amiga/iTidy2
 endif
 
 # Amiga build configuration (vbcc cross-compiler)
@@ -50,8 +56,7 @@ CC = vc
 CFLAGS = +aos68k -c99 -cpu=68000 -O2 -size -Isrc -Ishared -DPLATFORM_AMIGA=1 -D__AMIGA__ -DDEBUG $(CONSOLE_FLAG) $(MEMTRACK_FLAG) $(TESTFAULTS_FLAG)
 CFLAGS_NOSIZEOPT = +aos68k -c99 -cpu=68000 -O2 -Isrc -Ishared -DPLATFORM_AMIGA=1 -D__AMIGA__ -DDEBUG $(CONSOLE_FLAG) $(MEMTRACK_FLAG) $(TESTFAULTS_FLAG)
 LDFLAGS = +aos68k -cpu=68000 -O2 -size -final -lamiga -lauto
-OUT_DIR = $(BUILD_DIR)/amiga
-BIN_DIR = Bin/Amiga/iTidy2
+OUT_DIR = $(BUILD_DIR)/amiga$(BUILD_VARIANT)
 BIN = $(BIN_DIR)/$(PROJECT)
 
 ################################################################################
@@ -78,6 +83,13 @@ CORE_SRCS = \
 	$(SRC_DIR)/layout_preferences.c \
 	$(SRC_DIR)/layout_preferences_io.c \
 	$(SRC_DIR)/itidy_path_validate.c \
+	$(SRC_DIR)/itidy_script_options.c \
+	$(SRC_DIR)/itidy_arexx_commands.c \
+	$(SRC_DIR)/itidy_arexx_host.c \
+	$(SRC_DIR)/itidy_headless_environment.c \
+	$(SRC_DIR)/itidy_terminal_result.c \
+	$(SRC_DIR)/itidy_terminal_escape.c \
+	$(SRC_DIR)/itidy_cli.c \
 	$(SRC_DIR)/layout_processor.c \
 	$(SRC_DIR)/string_functions.c
 
@@ -141,6 +153,7 @@ BACKUP_SRCS = \
 	$(SRC_DIR)/backups/backup_runs.c \
 	$(SRC_DIR)/backups/backup_session.c \
 	$(SRC_DIR)/backups/backup_restore.c \
+	$(SRC_DIR)/backups/protected_backup.c \
 	$(SRC_DIR)/backups/backdrop_parser.c
 
 # GUI source files
@@ -215,7 +228,7 @@ OBJS = $(CORE_OBJS) $(LAYOUT_OBJS) $(SHARED_IMAGE_OBJS) $(SHARED_ICON_OBJS) $(DE
 # Build Rules
 ################################################################################
 
-.PHONY: all clean help amiga directories test-image test-icon test-coloricon test-decode test-icon-amiga
+.PHONY: all clean help amiga directories test-path test-image test-icon test-coloricon test-decode test-result test-semantic-compare test-icon-amiga test-preset-amiga test-identity-amiga
 
 # Default target
 all: directories $(BIN)
@@ -258,7 +271,7 @@ directories:
 # GUI MIGRATION NOTE: Executable now named iTidy (GUI version)
 # RELEASE BUILD: Optimized executable with dead code elimination (-final)
 $(BIN): $(OBJS)
-	@echo Linking Amiga executable: $(BIN)
+	@echo Linking $(TEST_LABEL) Amiga executable: $(BIN)
 	$(CC) $(LDFLAGS) -o $@ $^ 
 	@echo Build complete: $(BIN)
 	@echo Release build optimized for size (-O2 -size -final)
@@ -311,6 +324,39 @@ test-icon:
 	@echo Running $(TEST_ICON_BIN)
 	$(TEST_ICON_BIN)
 
+TEST_PATH_BIN = src/tests/test_path_validate.exe
+
+test-path:
+	@echo Building host path validation tests...
+	$(HOST_CC) $(HOST_CFLAGS) -o $(TEST_PATH_BIN) \
+		src/tests/test_path_validate.c \
+		src/itidy_path_validate.c
+	@echo Running $(TEST_PATH_BIN)
+	$(TEST_PATH_BIN)
+
+TEST_RESULT_BIN = src/tests/test_terminal_escape.exe
+
+test-result:
+	@echo Building host terminal result escape tests...
+	$(HOST_CC) $(HOST_CFLAGS) -o $(TEST_RESULT_BIN) \
+		src/tests/test_terminal_escape.c \
+		src/itidy_terminal_escape.c
+	@echo Running $(TEST_RESULT_BIN)
+	$(TEST_RESULT_BIN)
+
+TEST_SEMANTIC_BIN = src/tests/test_icon_semantic_compare.exe
+
+test-semantic-compare:
+	@echo Building host semantic .info comparison utility...
+	$(HOST_CC) $(HOST_CFLAGS) -o $(TEST_SEMANTIC_BIN) \
+		src/tests/test_icon_semantic_compare.c \
+		shared/icon/icon_file.c \
+		shared/icon/icon_probe.c \
+		shared/icon/icon_coloricon.c \
+		shared/icon/icon_classic.c \
+		shared/icon/icon_newicons.c \
+		shared/icon/icon_decode.c
+
 TEST_COLORICON_BIN = src/tests/test_shared_coloricon.exe
 
 test-coloricon:
@@ -342,6 +388,18 @@ test-decode:
 TEST_ICON_AMIGA_BIN = $(BIN_DIR)/iTidyIconTest
 TEST_ICON_AMIGA_OBJ = $(OUT_DIR)/tests/amiga/icon_decode_test.o
 
+TEST_PRESET_AMIGA_BIN = $(BIN_DIR)/iTidyPresetFixture
+TEST_PRESET_AMIGA_OBJ = $(OUT_DIR)/tests/amiga/phase3_preset_fixture.o
+TEST_IDENTITY_AMIGA_BIN = $(BIN_DIR)/iTidyIdentityProbe
+TEST_IDENTITY_AMIGA_OBJ = $(OUT_DIR)/tests/amiga/protected_identity_probe.o
+
+test-preset-amiga: directories $(TEST_PRESET_AMIGA_OBJ) $(OUT_DIR)/layout_preferences.o
+	$(CC) $(LDFLAGS) -o $(TEST_PRESET_AMIGA_BIN) $(TEST_PRESET_AMIGA_OBJ) $(OUT_DIR)/layout_preferences.o
+
+test-identity-amiga: directories $(TEST_IDENTITY_AMIGA_OBJ)
+	@echo Linking disposable protected identity probe: $(TEST_IDENTITY_AMIGA_BIN)
+	$(CC) $(LDFLAGS) -o $(TEST_IDENTITY_AMIGA_BIN) $(TEST_IDENTITY_AMIGA_OBJ)
+
 test-icon-amiga: directories $(SHARED_ICON_OBJS) $(TEST_ICON_AMIGA_OBJ)
 	@echo Linking Amiga icon decoder test CLI: $(TEST_ICON_AMIGA_BIN)
 	$(CC) $(LDFLAGS) -o $(TEST_ICON_AMIGA_BIN) $(TEST_ICON_AMIGA_OBJ) $(SHARED_ICON_OBJS)
@@ -370,16 +428,20 @@ help:
 	@echo   make amiga              - Shortcut alias for default build
 	@echo   make clean              - Clean Amiga build artifacts
 	@echo   make clean-all          - Clean all builds
+	@echo   make test-path          - Host GCC tests for bounded path construction
 	@echo   make test-image         - Host GCC regression tests for shared image kernels
 	@echo   make test-icon          - Host GCC regression tests for shared .info reader/probe
 	@echo   make test-coloricon     - Host GCC tests for ColorIcon / GlowIcon decoder
 	@echo   make test-decode        - Host GCC tests for NewIcons, classic, unified decode
 	@echo   make test-icon-amiga    - Amiga CLI validator (Bin/Amiga/iTidy2/iTidyIconTest)
+	@echo   make test-identity-amiga - Disposable hard-link identity probe
 	@echo   make help               - Show this help
 	@echo.
 	@echo Console Output:
 	@echo   CONSOLE=0 (default)     - Release build, no console window opens
 	@echo   CONSOLE=1               - Debug build, console window with output
+	@echo   TESTFAULTS=0 (default)  - Release objects and executable
+	@echo   TESTFAULTS=1            - Isolated fault objects and executable
 	@echo.
 	@echo Build Outputs:
 	@echo   Amiga:  $(BUILD_DIR)/amiga/$(PROJECT)

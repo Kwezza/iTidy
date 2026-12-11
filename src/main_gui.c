@@ -37,6 +37,7 @@
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
 #include <libraries/iffparse.h>
+#include <classes/requester.h>
 #include <prefs/prefhdr.h>
 #include <prefs/font.h>
 #include <proto/dos.h>
@@ -67,6 +68,14 @@
 #include "layout_preferences.h"
 #include "GUI/main_window.h"
 #include "deficons/deficons_parser.h"
+#include "itidy_cli.h"
+#include "itidy_script_options.h"
+#include "itidy_terminal_result.h"
+#include "itidy_arexx_host.h"
+
+extern ULONG ShowReActionRequester(struct Window *parent_window,
+                                   CONST_STRPTR title, CONST_STRPTR body,
+                                   CONST_STRPTR gadgets, ULONG image_type);
 
 /* VBCC: Set stack size to 80KB at compile time */
 long __stack = 80000L;
@@ -145,7 +154,7 @@ extern struct WBStartup *_WBenchMsg;
  *
  * @return 1 if OK to run (v47+), 0 if version too old (caller should quit)
  */
-static int RequireWB32OrBetter(void)
+static int RequireWB32OrBetter(BOOL unattended)
 {
     UWORD detected_version;
 
@@ -177,7 +186,8 @@ static int RequireWB32OrBetter(void)
             0   /* end of alert string */
         };
 
-        DisplayAlert(RECOVERY_ALERT, alert_msg, 50);
+        if (!unattended)
+            DisplayAlert(RECOVERY_ALERT, alert_msg, 50);
     }
 
     /* Also write to Shell output in case launched from CLI */
@@ -213,6 +223,18 @@ typedef struct ToolTypeSettings_tag {
 
 /* Global tooltype settings (initialized at startup) - exported for use by main_window.c */
 ToolTypeSettings g_tooltypes = { FALSE, 4, FALSE, "", FALSE, FALSE, FALSE }; /* Default: DISABLED level, no LOADPREFS, no PERFLOG */
+static char itidy_startup_port[ITIDY_AREXX_PORT_NAME_SIZE] = "ITIDY";
+static BOOL itidy_startup_port_invalid = FALSE;
+
+static void itidy_set_startup_port(const char *value)
+{
+    if (!value || !*value || strlen(value) >= sizeof(itidy_startup_port))
+    {
+        itidy_startup_port_invalid = TRUE;
+        return;
+    }
+    strcpy(itidy_startup_port, value);
+}
 
 /**
  * @brief Case-insensitive string comparison (snake_case naming)
@@ -395,6 +417,10 @@ static void parse_program_tooltypes(struct WBStartup *wb_startup)
                     CONSOLE_DEBUG("DEBUG: No PERFLOG tooltype found\n");
                 }
 
+                tool_value = (STRPTR)FindToolType(tool_types, (STRPTR)"PORT");
+                if (tool_value != NULL)
+                    itidy_set_startup_port(tool_value);
+
                 g_tooltypes.tooltypes_loaded = TRUE;
                 CONSOLE_DEBUG("DEBUG: ToolTypes loaded successfully\n");
                 /* Logging will report tooltype status after system is initialized */
@@ -571,7 +597,7 @@ void AddIconError(IconErrorTrackerStruct *tracker, STRPTR filePath)
         }
 
         /* Free the old array */
-        FreeVec(tracker->list);
+        whd_free(tracker->list);
 
         /* Update tracker */
         tracker->list = newList;
@@ -602,12 +628,12 @@ void FreeIconErrorList(IconErrorTrackerStruct *tracker)
     {
         if (tracker->list[i] != NULL)
         {
-            FreeVec(tracker->list[i]);
+            whd_free(tracker->list[i]);
         }
     }
 
     /* Free the array */
-    FreeVec(tracker->list);
+    whd_free(tracker->list);
 
     /* Reset tracker fields */
     tracker->list = NULL;
@@ -640,21 +666,35 @@ static void itidy2_shared_image_log(int level, const char *message)
 
 int main(int argc, char **argv)
 {
+    BOOL cli_invocation = itidy_is_script_cli_invocation(argc, argv);
+
     /* CRITICAL: Check Workbench version FIRST (before any initialization).
      * iTidy v2 uses ReAction (window.class, layout.gadget, etc.) which
      * requires Workbench 3.2+.  If the user is still on WB 3.0/3.1 they
      * should use iTidy v1 instead - show a clear message before anything
      * else attempts to open libraries that may not exist on their system. */
-    if (!RequireWB32OrBetter())
+    if (!RequireWB32OrBetter(cli_invocation))
     {
-        /* Version check failed - alert already displayed, exit cleanly */
+        if (cli_invocation)
+        {
+            itidy_print_preflight_result(
+                "", ITIDY_CLI_RC_UNSUPPORTED,
+                "Workbench 3.2 or later is required");
+            return ITIDY_CLI_RC_UNSUPPORTED;
+        }
         return RETURN_FAIL;
     }
+
+    if (cli_invocation)
+        return itidy_run_tidy_cli(argc, argv);
 
     /* GUI MIGRATION: New GUI window structure */
     struct iTidyMainWindow gui_window;
     BOOL keep_running;
     struct WBStartup *wb_startup = NULL;
+    const char *arexx_error = NULL;
+    int port_arg_count = 0;
+    int arg_index;
     
     int workbenchVersion = GetWorkbenchVersion();
     int fontNameSet = 0;
@@ -699,15 +739,6 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* KEEP: Font preferences allocation */
-    fontPrefs = whd_malloc(sizeof(struct FontPrefs));
-    if (!fontPrefs)
-    {
-        CONSOLE_ERROR("Error: Failed to allocate memory for fontPrefs\n");
-        return 1;
-    }
-    memset(fontPrefs, 0, sizeof(struct FontPrefs));
-
     /* KEEP: Initialize the error tracker */
     iconsErrorTracker.size = ERROR_LIST_INITIAL_SIZE;
     iconsErrorTracker.count = 0;
@@ -733,6 +764,28 @@ int main(int argc, char **argv)
     
     /* Parse program tooltypes from Workbench (if launched from WB) */
     parse_program_tooltypes(wb_startup);
+
+    if (argc > 0)
+    {
+        for (arg_index = 1; arg_index < argc; ++arg_index)
+        {
+            if (stricmp_n(argv[arg_index], "PORT=", 5) == 0)
+            {
+                ++port_arg_count;
+                itidy_set_startup_port(argv[arg_index] + 5);
+            }
+            else if (stricmp_n(argv[arg_index], "PORT", 5) == 0)
+            {
+                ++port_arg_count;
+                if (arg_index + 1 < argc)
+                    itidy_set_startup_port(argv[++arg_index]);
+                else
+                    itidy_startup_port_invalid = TRUE;
+            }
+        }
+        if (port_arg_count > 1)
+            itidy_startup_port_invalid = TRUE;
+    }
     
     /* Set log level IMMEDIATELY to avoid logging at DEBUG level during initialization
      * Note: This will be reset later by InitializeGlobalPreferences(), but we need it
@@ -801,6 +854,14 @@ int main(int argc, char **argv)
 
     /* KEEP: Load font and preferences */
     fontPrefs = getIconFont();
+    if (!fontPrefs)
+    {
+        log_error(LOG_GENERAL, "Failed to allocate font preferences\n");
+        FreeIconErrorList(&iconsErrorTracker);
+        disposeTimer();
+        shutdown_log_system();
+        return RETURN_FAIL;
+    }
     fetchWorkbenchSettings(&prefsWorkbench);
 #ifdef DEBUG
     DumpWorkbenchSettings(&prefsWorkbench);
@@ -931,7 +992,7 @@ int main(int argc, char **argv)
         FreeIconErrorList(&iconsErrorTracker);
         if (fontPrefs)
         {
-            FreeVec(fontPrefs);
+            whd_free(fontPrefs);
             fontPrefs = NULL;
         }
         return RETURN_FAIL;
@@ -949,7 +1010,7 @@ int main(int argc, char **argv)
         FreeIconErrorList(&iconsErrorTracker);
         if (fontPrefs)
         {
-            FreeVec(fontPrefs);
+            whd_free(fontPrefs);
             fontPrefs = NULL;
         }
         return RETURN_FAIL;
@@ -961,6 +1022,17 @@ int main(int argc, char **argv)
     if (g_tooltypes.loadprefs_set && g_tooltypes.loadprefs_path[0] != '\0')
     {
         handle_tooltype_loadprefs(&gui_window);
+    }
+
+    if (itidy_startup_port_invalid)
+        arexx_error = "Invalid or duplicate PORT startup argument.";
+    else
+        itidy_arexx_start(itidy_startup_port, &arexx_error);
+    if (arexx_error)
+    {
+        log_error(LOG_GUI, "ARexx host unavailable: %s\n", arexx_error);
+        ShowReActionRequester(gui_window.window, "ARexx host unavailable",
+                              arexx_error, "_Ok", REQIMAGE_WARNING);
     }
     
     CONSOLE_STATUS("Click the close gadget to exit.\n\n");
@@ -981,6 +1053,8 @@ int main(int argc, char **argv)
         /* TODO: Display progress during processing */
         /* TODO: Show summary in GUI when complete */
     }
+
+    itidy_arexx_stop();
 
     /* GUI MIGRATION: Close the GUI window */
     CONSOLE_STATUS("\nClosing GUI window...\n");
@@ -1032,7 +1106,7 @@ int main(int argc, char **argv)
 #endif
     if (fontPrefs)
     {
-        FreeVec(fontPrefs);
+        whd_free(fontPrefs);
         fontPrefs = NULL;
 #ifdef DEBUG
         log_debug(LOG_GENERAL, "DEBUG: fontPrefs freed successfully\n");
@@ -1068,16 +1142,8 @@ int main(int argc, char **argv)
 
     CONSOLE_STATUS("\niTidy GUI shutdown complete\n\n");
 
-    /* KEEP: VBCC -lauto workaround */
-#ifdef __AMIGA__
-    /* NOTE: DO NOT reply to WBStartup message - VBCC's -lauto does this automatically */
-    /* Replying manually causes the program to hang when launched from Workbench */
-    
-    RemTask(NULL);
+    /* VBCC's runtime replies to WBStartup and releases process resources. */
     return RETURN_OK;
-#else
-    return RETURN_OK;
-#endif
 }
 
 /* VBCC MIGRATION NOTE: Function implementation for font name validation */

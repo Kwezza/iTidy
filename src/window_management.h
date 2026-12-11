@@ -37,5 +37,6 @@ int repoistionWindow(char *dirPath, int winWidth, int winHeight,
                      const LayoutPreferences *prefs,
                      iTidy_WriteOutcome *write_outcome);
 void SetIconFont(void); 
+void GetWorkbenchIconFont(char *fontName, int *fontSize);
 
 #endif // WINDOW_MANAGEMENT_H

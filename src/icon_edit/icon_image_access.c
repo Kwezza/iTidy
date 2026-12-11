@@ -29,6 +29,7 @@
 #include "../writeLog.h"
 #include "../icon_types.h"
 #include "../version_info.h"
+#include "../backups/protected_backup.h"
 
 /*========================================================================*/
 /* Internal Helper Prototypes                                             */
@@ -432,6 +433,7 @@ BOOL itidy_icon_image_save(const char *path, struct DiskObject *icon)
 {
     BOOL result;
     struct TagItem put_tags[4];
+    iTidy_WriteOutcome outcome = ITIDY_WRITE_NONE;
 
     if (path == NULL || icon == NULL)
     {
@@ -452,7 +454,8 @@ BOOL itidy_icon_image_save(const char *path, struct DiskObject *icon)
     put_tags[3].ti_Tag  = TAG_DONE;
     put_tags[3].ti_Data = 0;
 
-    result = PutIconTagList((STRPTR)path, icon, put_tags);
+    result = itidy_protected_write_disk_object(
+        path, icon, put_tags, &outcome);
 
     if (result)
     {

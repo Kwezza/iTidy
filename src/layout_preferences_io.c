@@ -190,6 +190,14 @@ BOOL itidy_load_preferences_from_file(const char *filepath,
     {
         UWORD max_colors = prefs->deficons_max_icon_colors;
 
+        if (prefs->deficons_harmonised_palette && max_colors == 256)
+        {
+            log_info(LOG_GUI,
+                     "Normalising legacy harmonised max_icon_colors 256 to 29\n");
+            prefs->deficons_max_icon_colors = 29;
+            max_colors = 29;
+        }
+
         if ((max_colors != 4 && max_colors != 8 && max_colors != 16 &&
             max_colors != 29 &&
             max_colors != 32 && max_colors != 64 && max_colors != 128 &&

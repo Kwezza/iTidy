@@ -304,6 +304,7 @@ ULONG scan_backup_runs(const char *backup_root,
     struct RestoreRunEntry *entries = NULL;
     char run_path[256];
     char catalog_path[300];
+    char protected_path[300];
     BPTR lock;
     
     if (backup_root == NULL || entries_out == NULL)
@@ -374,8 +375,22 @@ ULONG scan_backup_runs(const char *backup_root,
         entry->hasCatalog = (lock != 0);
         if (lock != 0)
             UnLock(lock);
+        sprintf(protected_path, "%s/protected", run_path);
+        lock = Lock(protected_path, ACCESS_READ);
+        entry->isProtected = (lock != 0);
+        if (lock != 0)
+            UnLock(lock);
         
-        if (entry->hasCatalog)
+        if (entry->isProtected)
+        {
+            entry->folderCount = 0;
+            entry->totalBytes = 0;
+            strcpy(entry->sizeStr, "N/A");
+            entry->statusCode = RESTORE_STATUS_COMPLETE;
+            strcpy(entry->statusStr, "Protected");
+            strcpy(entry->sourceDirectory, "(Protected manifest)");
+        }
+        else if (entry->hasCatalog)
         {
             struct CatalogStatsContext stats;
             
@@ -590,7 +605,8 @@ void populate_run_list(struct iTidyRestoreWindow *restore_data,
         /* Enable view folders if catalog exists */
         SetGadgetAttrs((struct Gadget *)restore_data->view_folders_btn,
                        restore_data->window, NULL,
-                       GA_Disabled, !entries[0].hasCatalog,
+                       GA_Disabled, !(entries[0].hasCatalog ||
+                                      entries[0].isProtected),
                        TAG_DONE);
     }
 }
@@ -666,7 +682,11 @@ void update_details_panel(struct iTidyRestoreWindow *restore_data,
         int i;
         
         /* Determine status description */
-        switch (selected_entry->statusCode)
+        if (selected_entry->isProtected)
+        {
+            strcpy(status_desc, "Protected manifest");
+        }
+        else switch (selected_entry->statusCode)
         {
             case RESTORE_STATUS_COMPLETE:
                 strcpy(status_desc, "Complete (catalog present)");
@@ -761,6 +781,10 @@ BOOL perform_restore_run(struct iTidyRestoreWindow *restore_data,
                  "default tool settings.\n\n"
                  "%lu icon(s) created by DefIcons during this\n"
                  "run will also be removed.\n\n"
+                 "For protected runs, close every application and\n"
+                 "Workbench window using these paths. Selecting a\n"
+                 "restore option confirms that the target is\n"
+                 "quiescent and no other writer is active.\n\n"
                  "Choose restore option:",
                  run_entry->runName,
                  run_entry->iconsCreated);
@@ -773,6 +797,10 @@ BOOL perform_restore_run(struct iTidyRestoreWindow *restore_data,
                  "Changes made after the backup will be lost,\n"
                  "including icon positions, ToolTypes, and\n"
                  "default tool settings.\n\n"
+                 "For protected runs, close every application and\n"
+                 "Workbench window using these paths. Selecting a\n"
+                 "restore option confirms that the target is\n"
+                 "quiescent and no other writer is active.\n\n"
                  "Choose restore option:",
                  run_entry->runName);
     }
@@ -818,6 +846,7 @@ BOOL perform_restore_run(struct iTidyRestoreWindow *restore_data,
     }
     
     restoreCtx.restoreWindowGeometry = restore_data->restore_window_geometry;
+    restoreCtx.environment_quiescent = TRUE;
     log_info(LOG_BACKUP, "Window geometry restore: %s\n",
              restoreCtx.restoreWindowGeometry ? "ENABLED" : "DISABLED");
     
@@ -1517,7 +1546,9 @@ BOOL handle_restore_window_events(struct iTidyRestoreWindow *restore_data)
                                     /* Enable view folders if catalog exists */
                                     SetGadgetAttrs((struct Gadget *)restore_data->view_folders_btn,
                                                    restore_data->window, NULL,
-                                                   GA_Disabled, !restore_data->run_entries[selected].hasCatalog,
+                                                   GA_Disabled,
+                                                   !(restore_data->run_entries[selected].hasCatalog ||
+                                                     restore_data->run_entries[selected].isProtected),
                                                    TAG_DONE);
                                     
                                     /* Handle double-click - open folder view if catalog exists */

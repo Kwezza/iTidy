@@ -14,6 +14,7 @@
 #include "../file_directory_handling.h"
 #include "../writeLog.h"
 #include "../GUI/StatusWindows/recursive_progress.h"
+#include "protected_backup.h"
 
 /* Console output abstraction - controlled by ENABLE_CONSOLE compile flag */
 #include <console_output.h>
@@ -442,6 +443,15 @@ BOOL InitRestoreContext(RestoreContext *ctx) {
     
     /* Default: restore window geometry */
     ctx->restoreWindowGeometry = TRUE;
+#ifdef ITIDY_TEST_FAULTS
+    {
+        char permission[32];
+        LONG length = GetVar((STRPTR)"ITIDY_TEST_PROTECTED_QUIESCENT",
+                             (STRPTR)permission, sizeof(permission), 0);
+        ctx->environment_quiescent = length >= 0 &&
+            strcmp(permission, "ITIDY_DISPOSABLE") == 0;
+    }
+#endif
     
     return TRUE;
 }
@@ -493,6 +503,11 @@ BOOL CanRestoreArchive(const char *archivePath, const char *lhaPath) {
 RestoreStatus RestoreArchive(RestoreContext *ctx, const char *archivePath) {
     if (!ctx || !archivePath) return RESTORE_INVALID_PARAMS;
     if (!ctx->lhaAvailable) return RESTORE_LHA_NOT_FOUND;
+    if (strstr(archivePath, "/protected/"))
+    {
+        RecordError(ctx, "Protected archives require their restore manifest");
+        return RESTORE_MARKER_NOT_FOUND;
+    }
     
     /* Log start of restore */
     CONSOLE_STATUS("Restoring archive: %s\n", archivePath);
@@ -567,6 +582,27 @@ RestoreStatus RestoreFullRun(RestoreContext *ctx, const char *runDirectory) {
     CONSOLE_STATUS("Run Directory: %s\n", runDirectory);
     CONSOLE_STATUS("========================================\n\n");
     
+    {
+        char protectedPath[MAX_RESTORE_PATH];
+        BPTR protectedLock;
+        snprintf(protectedPath, sizeof(protectedPath),
+                 "%s/protected", runDirectory);
+        protectedLock = Lock((STRPTR)protectedPath, ACCESS_READ);
+        if (protectedLock)
+        {
+            BOOL restored;
+            UnLock(protectedLock);
+            restored = itidy_protected_run_restore(
+                ctx, runDirectory, ctx->restoreWindowGeometry);
+            return restored ? RESTORE_OK : RESTORE_FAIL;
+        }
+        if (IoErr() != ERROR_OBJECT_NOT_FOUND)
+        {
+            RecordError(ctx, "Protected run directory cannot be accessed");
+            return RESTORE_FAIL;
+        }
+    }
+
     /* Build catalog path */
     char catalogPath[MAX_RESTORE_PATH];
     snprintf(catalogPath, sizeof(catalogPath), "%s/%s", runDirectory, CATALOG_FILENAME);

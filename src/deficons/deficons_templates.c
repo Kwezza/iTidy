@@ -12,6 +12,7 @@
 #include "deficons_parser.h"
 #include "../writeLog.h"
 #include "../platform/platform.h"
+#include "../backups/protected_backup.h"
 
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -612,6 +613,10 @@ BOOL deficons_copy_icon_file(const char *source_path,
         log_error(LOG_ICONS, "Invalid parameters to deficons_copy_icon_file\n");
         return FALSE;
     }
+
+    if (itidy_protected_backup_active())
+        return itidy_protected_copy_file(source_path, dest_path,
+                                         write_outcome);
     
     /* Allocate copy buffer */
     buffer = (UBYTE *)AllocMem(COPY_BUFFER_SIZE, MEMF_PUBLIC);

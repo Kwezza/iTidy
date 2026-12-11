@@ -1,0 +1,24 @@
+/* Run with RAM:Phase4/empty present and no incoming ITIDY host. */
+IF SHOW('P', 'ITIDY') THEN EXIT 10
+command = 'RAM:Phase4/iTidy2 TIDY DRAWER=RAM:Phase4/empty'
+metrics = ' LIVESYNC=NO SCREENWIDTH=800 SCREENHEIGHT=600 SCREENDEPTH=4 FONTNAME=topaz.font FONTSIZE=8'
+ADDRESS COMMAND command || ' RECURSIVE=NO BACKUP=NO' || metrics || ' >RAM:Phase4/cli-success.txt'
+saved_rc = RC
+IF saved_rc ~= 0 THEN EXIT 11
+IF SHOW('P', 'ITIDY') THEN EXIT 12
+IF ~OPEN('success', 'RAM:Phase4/cli-success.txt', 'R') THEN EXIT 13
+line = READLN('success')
+CALL CLOSE('success')
+expected = 'ITIDY RESULT=1 OP=TIDY STATUS=SUCCESS RC=0 RCNAME=OK TARGET=RAM:Phase4/empty COMMITTED=NONE FOLDERS=0 ICONS=0 SAVED=0 SAVEFAIL=0 CREATED=0 ERRORS=0 WARNINGS=0 BACKUP=NONE BACKUPFOLDERS=0 BACKUPFAIL=0 LIVE=NOT_ATTEMPTED SCREEN=800x600x4 FONT=topaz.font/8 RECURSIVE=NO CREATEICONS=NO PROTECTED=NO LIVE_REQUESTED=NO REASON=NONE'
+IF line ~= expected THEN EXIT 14
+ADDRESS COMMAND command || ' BACKUP=YES' || metrics || ' >RAM:Phase4/cli-backup.txt'
+saved_rc = RC
+IF saved_rc ~= 12 THEN EXIT 15
+IF SHOW('P', 'ITIDY') THEN EXIT 16
+IF ~OPEN('backup', 'RAM:Phase4/cli-backup.txt', 'R') THEN EXIT 17
+line = READLN('backup')
+CALL CLOSE('backup')
+IF INDEX(line, 'STATUS=FAILED RC=12 RCNAME=DEPENDENCY_UNAVAILABLE') = 0 THEN EXIT 18
+IF INDEX(line, 'COMMITTED=NONE') = 0 THEN EXIT 19
+SAY 'CLI and protected-backup gate passed'
+EXIT 0

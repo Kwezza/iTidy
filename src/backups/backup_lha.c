@@ -12,6 +12,7 @@
 #include <console_output.h>
 
 #include <dos/dos.h>
+#include <dos/dostags.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include "../writeLog.h"
@@ -160,7 +161,7 @@ BOOL BuildLhaCommand(char *command, const char *lhaPath,
 }
 
 BOOL ExecuteLhaCommand(const char *command) {
-    int result;
+    LONG result;
     
     if (!command || !command[0]) {
         return FALSE;
@@ -169,7 +170,7 @@ BOOL ExecuteLhaCommand(const char *command) {
     DEBUG_LOG("Executing: %s", command);
     append_to_log("[BACKUP] Executing LHA: %s\n", command);
     
-    /* Amiga: Use Execute() */
+    /* Use a synchronous SystemTagList call so the command RC is preserved. */
     BPTR input = Open((STRPTR)"NIL:", MODE_OLDFILE);
     BPTR output = Open((STRPTR)"NIL:", MODE_NEWFILE);
     
@@ -180,18 +181,27 @@ BOOL ExecuteLhaCommand(const char *command) {
         return FALSE;
     }
     
-    result = Execute((STRPTR)command, input, output);
+    {
+        struct TagItem tags[] = {
+            { SYS_Input, (ULONG)input },
+            { SYS_Output, (ULONG)output },
+            { SYS_Asynch, FALSE },
+            { TAG_DONE, 0 }
+        };
+        result = SystemTagList((STRPTR)command, tags);
+    }
     
     Close(input);
     Close(output);
     
-    if (result) {
+    if (result == 0) {
         append_to_log("[BACKUP] LHA command succeeded\n");
     } else {
-        append_to_log("[BACKUP] ERROR: LHA command failed (Execute returned 0)\n");
+        append_to_log("[BACKUP] ERROR: LHA command failed with RC %ld\n",
+                      result);
     }
     
-    return (result != 0);  /* Execute() returns non-zero on success */
+    return result == 0;
 }
 
 /*========================================================================*/
@@ -318,8 +328,10 @@ BOOL AddFileToArchive(const char *lhaPath, const char *archivePath,
     /* Amiga: Use CurrentDir() to change directory (proper AmigaDOS way) */
     BPTR oldDir, newDir;
     
-    /* Use archive path as-is on Amiga (already in AmigaDOS format) */
-    strcpy(absArchivePath, archivePath);
+    if (!ExpandProgDir(archivePath, absArchivePath, sizeof(absArchivePath))) {
+        append_to_log("[BACKUP] ERROR: Failed to expand archive path for file add\n");
+        return FALSE;
+    }
     
     newDir = Lock((STRPTR)dirPath, SHARED_LOCK);
     if (!newDir) {
@@ -495,6 +507,7 @@ BOOL ExtractFileFromArchive(const char *lhaPath, const char *archivePath,
 
 BOOL TestLhaArchive(const char *lhaPath, const char *archivePath) {
     char command[MAX_COMMAND_LEN];
+    char absArchivePath[512];
     int len;
     
     if (!lhaPath || !archivePath) {
@@ -503,9 +516,14 @@ BOOL TestLhaArchive(const char *lhaPath, const char *archivePath) {
     
     DEBUG_LOG("Testing archive: %s", archivePath);
     
+    if (!ExpandProgDir(archivePath, absArchivePath, sizeof(absArchivePath))) {
+        append_to_log("[BACKUP] ERROR: Failed to expand archive path for test\n");
+        return FALSE;
+    }
+
     /* Build command: lha t archive.lha */
     len = snprintf(command, sizeof(command), "%s t \"%s\" >%s 2>&1",
-                  lhaPath, archivePath, NULL_DEVICE);
+                  lhaPath, absArchivePath, NULL_DEVICE);
     
     if (len >= MAX_COMMAND_LEN) {
         return FALSE;

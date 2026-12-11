@@ -1,0 +1,33 @@
+.KEY EXE/A,DRAWER/A
+.BRA {
+.KET }
+
+FAILAT 100
+DELETE T:phase3-protected-valid.txt QUIET
+
+SETENV ITIDY_TEST_ALLOW_PROTECTED ITIDY_DISPOSABLE
+UNSETENV ITIDY_TEST_PROTECTED_FAULT
+
+"{EXE}" TIDY "DRAWER={DRAWER}" RECURSIVE=NO BACKUP=YES DEBUGLEVEL=0 LIVESYNC=NO SCREENWIDTH=800 SCREENHEIGHT=600 SCREENDEPTH=4 FONTNAME=topaz.font FONTSIZE=8 >T:phase3-protected-valid.txt
+IF WARN
+    TYPE T:phase3-protected-valid.txt
+    UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+    ECHO "ERROR: valid protected fault run failed"
+    QUIT 20
+ENDIF
+
+UNSETENV ITIDY_TEST_ALLOW_PROTECTED
+TYPE T:phase3-protected-valid.txt
+SEARCH T:phase3-protected-valid.txt "STATUS=SUCCESS RC=0" >NIL:
+IF WARN
+    ECHO "ERROR: valid protected run status mismatch"
+    QUIT 21
+ENDIF
+SEARCH T:phase3-protected-valid.txt "COMMITTED=YES" >NIL:
+IF WARN
+    ECHO "ERROR: valid protected run did not commit"
+    QUIT 22
+ENDIF
+
+ECHO "PROTECTED_VALID_RUN_COMPLETE"
+QUIT 0

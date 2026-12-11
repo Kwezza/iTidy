@@ -41,7 +41,7 @@ static void initializeDefaultIControlPrefs(struct IControlPrefs *prefs)
 static BOOL read_font_prefs(UWORD font_type, char *name_out, UWORD *size_out, UWORD *char_width_out)
 {
     BPTR file;
-    UBYTE buffer[8];
+    UBYTE buffer[12];
     ULONG chunk_id, chunk_size;
     struct FontPrefs font_prefs;
     BOOL found = FALSE;

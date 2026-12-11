@@ -27,6 +27,8 @@
 #include <console_output.h>
 #include "dos/getDiskDetails.h"
 #include "icon_management.h"
+#include "itidy_path_validate.h"
+#include "backups/protected_backup.h"
 
 #define MAX_DEVICE_NAME_LEN 24  // Define a maximum size for the device name buffer
 
@@ -88,35 +90,65 @@ static BOOL itidy_test_icon_write_fault(const char *path,
               mode, index);
     return TRUE;
 }
+
+static BOOL itidy_test_folder_write_fault(const char *info_path,
+                                          iTidy_WriteOutcome *outcome)
+{
+    char mode[64];
+    BPTR env_file;
+
+    memset(mode, 0, sizeof(mode));
+    env_file = Open((STRPTR)"ENV:ITIDY_TEST_FOLDER_WRITE_FAULT",
+                    MODE_OLDFILE);
+    if (!env_file)
+        return FALSE;
+
+    (void)Read(env_file, (APTR)mode, sizeof(mode) - 1);
+    Close(env_file);
+    mode[strcspn(mode, "\r\n")] = '\0';
+
+    if (strcmp(mode, "BEFORE_SAVE") == 0)
+    {
+        *outcome = ITIDY_WRITE_FAILED;
+    }
+    else if (strcmp(mode, "SHORT_WRITE") == 0)
+    {
+        BPTR test_file = Open((STRPTR)info_path, MODE_NEWFILE);
+        if (test_file)
+        {
+            (void)Write(test_file, (APTR)"X", 1);
+            Close(test_file);
+            *outcome = ITIDY_WRITE_UNKNOWN;
+        }
+        else
+        {
+            *outcome = ITIDY_WRITE_FAILED;
+        }
+    }
+    else
+    {
+        return FALSE;
+    }
+
+    log_error(LOG_ICONS, "Injected folder write fault '%s' at %s\n",
+              mode, info_path);
+    return TRUE;
+}
 #endif
 
 /* External timer base for performance measurement */
 extern struct Device* TimerBase;
 
-void GetFullPath(const char *directory, struct FileInfoBlock *fib, char *fullPath, int fullPathSize)
+BOOL GetFullPath(const char *directory, struct FileInfoBlock *fib,
+                 char *fullPath, int fullPathSize)
 {
-    int dirLen;
-
     if (directory == NULL || fib == NULL || fullPath == NULL || fullPathSize <= 0)
     {
-        return;
+        return FALSE;
     }
 
-    strncpy(fullPath, directory, fullPathSize - 1);
-    fullPath[fullPathSize - 1] = '\0';
-
-    dirLen = strlen(fullPath);
-    if (dirLen > 0 && fullPath[dirLen - 1] != '/' && fullPath[dirLen - 1] != ':')
-    {
-        if (dirLen + 1 < fullPathSize)
-        {
-            strncat(fullPath, "/", fullPathSize - dirLen - 1);
-            dirLen++;
-        }
-    }
-
-    strncat(fullPath, fib->fib_FileName, fullPathSize - dirLen - 1);
-    fullPath[fullPathSize - 1] = '\0';
+    return itidy_join_path(directory, fib->fib_FileName, fullPath,
+                           (size_t)fullPathSize);
 }
 
 int IsRootDirectorySimple(char *path)
@@ -197,21 +229,65 @@ append_to_log("--------------------------------------------------------------\n"
         FullIconDetails *currentIcon = &iconArray->array[i];
         iTidy_WriteOutcome save_outcome = ITIDY_WRITE_UNKNOWN;
         BOOL test_faulted = FALSE;
+        BOOL protection_ready = TRUE;
         removeInfoExtension(currentIcon->icon_full_path, fileNameNoInfo);
 
 #ifdef DEBUG
         append_to_log("Processing icon %d: %s\n", i, currentIcon->icon_text);
 #endif
 
+        if (!itidy_protected_prepare_path(
+                currentIcon->icon_full_path))
+        {
+            save_outcome = ITIDY_WRITE_NONE;
+            itidy_process_record_icon_save(save_outcome);
+            failure_count++;
+            cancelled = TRUE;
+            goto save_complete;
+        }
+
         /* Temporarily enable write and delete permissions if they are disabled,
            so the icon can be updated. */
         is_write_protected_icon = GetWriteProtection(iconArray->array[i].icon_full_path);
-        if (is_write_protected_icon)
+        if (is_write_protected_icon &&
+            !itidy_protected_backup_active())
+        {
             SetWriteProtection(iconArray->array[i].icon_full_path, 0);
+            if (GetWriteProtection(iconArray->array[i].icon_full_path))
+                protection_ready = FALSE;
+        }
 
-        is_delete_protected_icon = GetDeleteProtection(iconArray->array[i].icon_full_path);
-        if (is_delete_protected_icon)
-            SetDeleteProtection(iconArray->array[i].icon_full_path, 0);
+        if (protection_ready)
+        {
+            is_delete_protected_icon = GetDeleteProtection(
+                iconArray->array[i].icon_full_path);
+            if (is_delete_protected_icon &&
+                !itidy_protected_backup_active())
+            {
+                SetDeleteProtection(iconArray->array[i].icon_full_path, 0);
+                if (GetDeleteProtection(iconArray->array[i].icon_full_path))
+                    protection_ready = FALSE;
+            }
+        }
+        else
+        {
+            is_delete_protected_icon = FALSE;
+        }
+        if (!protection_ready)
+        {
+            log_error(LOG_ICONS,
+                      "Could not remove temporary protection from %s\n",
+                      iconArray->array[i].icon_full_path);
+            save_outcome = ITIDY_WRITE_NONE;
+            itidy_process_record_icon_save(save_outcome);
+            failure_count++;
+            if (is_write_protected_icon)
+                SetWriteProtection(iconArray->array[i].icon_full_path, 1);
+            if (is_delete_protected_icon)
+                SetDeleteProtection(iconArray->array[i].icon_full_path, 1);
+            cancelled = TRUE;
+            goto save_complete;
+        }
 
         // Use GetDiskObjectNew() if available for improved performance
         diskObject = GetDiskObject(fileNameNoInfo);
@@ -289,9 +365,10 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
                     putTags[1].ti_Data = 0;
                     
                     /* Use PutIconTagList to preserve the frameless attribute set by IconControl */
-                    if (PutIconTagList(fileNameNoInfo, diskObject, putTags))
+                    if (itidy_protected_write_disk_object(
+                            fileNameNoInfo, diskObject, putTags,
+                            &save_outcome))
                     {
-                        save_outcome = ITIDY_WRITE_YES;
 #ifdef DEBUG
                         append_to_log("   Saved OK (with frameless): %s\n", fileNameNoInfo);
 #endif
@@ -306,9 +383,10 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
                 else if (!test_faulted)
                 {
                     /* Standard save with PutDiskObject */
-                    if (PutDiskObject(fileNameNoInfo, diskObject))
+                    if (itidy_protected_write_disk_object(
+                            fileNameNoInfo, diskObject, NULL,
+                            &save_outcome))
                     {
-                        save_outcome = ITIDY_WRITE_YES;
 #ifdef DEBUG
                         append_to_log("   Saved OK: %s\n", fileNameNoInfo);
 #endif
@@ -336,9 +414,15 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
                 SetWriteProtection(iconArray->array[i].icon_full_path, 1);
             if (is_delete_protected_icon)
                 SetDeleteProtection(iconArray->array[i].icon_full_path, 1);
+            if (is_write_protected_icon &&
+                !GetWriteProtection(iconArray->array[i].icon_full_path))
+                cancelled = TRUE;
+            if (is_delete_protected_icon &&
+                !GetDeleteProtection(iconArray->array[i].icon_full_path))
+                cancelled = TRUE;
 
             itidy_process_heartbeat("Saving", i + 1, iconArraySize);
-            if (!itidy_process_checkpoint())
+            if (cancelled || !itidy_process_checkpoint())
             {
                 cancelled = TRUE;
                 goto save_complete;
@@ -366,6 +450,17 @@ append_to_log("%-3d | %-4d | %-4d | %-40s\n", i, currentIcon->icon_x, currentIco
                 SetWriteProtection(iconArray->array[i].icon_full_path, 1);
             if (is_delete_protected_icon)
                 SetDeleteProtection(iconArray->array[i].icon_full_path, 1);
+            if (is_write_protected_icon &&
+                !GetWriteProtection(iconArray->array[i].icon_full_path))
+                failure_count++;
+            if (is_delete_protected_icon &&
+                !GetDeleteProtection(iconArray->array[i].icon_full_path))
+                failure_count++;
+            if (failure_count > 0)
+            {
+                cancelled = TRUE;
+                goto save_complete;
+            }
         }
     }
     
@@ -410,35 +505,93 @@ iTidy_WriteOutcome SaveFolderSettings(const char *folderPath,
                                       folderWindowSize *newFolderInfo,
                                       int sanityCheck)
 {
-    char diskInfoPath[256]; // Buffer for the disk.info path
+    char diskInfoPath[ITIDY_PATH_CAPACITY];
+    char folderPathWithInfo[ITIDY_PATH_CAPACITY];
     struct DiskObject *diskObject;
     struct DrawerData *drawerData;
-    int folderPathLen;
     int is_write_protected, is_delete_protected, is_write_protected_icon, is_delete_protected_icon;
-    iTidy_WriteOutcome outcome = ITIDY_WRITE_NONE;
+    iTidy_WriteOutcome outcome = ITIDY_WRITE_FAILED;
+    BPTR icon_lock;
+    LONG icon_lock_error;
 
-    char folderPathWithInfo[512];
+    is_write_protected = FALSE;
+    is_delete_protected = FALSE;
+    is_write_protected_icon = FALSE;
+    is_delete_protected_icon = FALSE;
+    diskObject = NULL;
+
+    if (!folderPath || !newFolderInfo)
+        return ITIDY_WRITE_FAILED;
+
+    if (!itidy_build_disk_object_path(folderPath, diskInfoPath,
+                                      sizeof(diskInfoPath)) ||
+        !itidy_build_info_path(folderPath, folderPathWithInfo,
+                               sizeof(folderPathWithInfo)))
+    {
+        log_error(LOG_GUI,
+                  "SaveFolderSettings: geometry path too long for %s\n",
+                  folderPath);
+        return ITIDY_WRITE_FAILED;
+    }
+
+    icon_lock = Lock((STRPTR)folderPathWithInfo, ACCESS_READ);
+    if (!icon_lock)
+    {
+        icon_lock_error = IoErr();
+        if (icon_lock_error == ERROR_OBJECT_NOT_FOUND)
+        {
+            log_info(LOG_GUI,
+                     "SaveFolderSettings: no saved drawer icon for %s\n",
+                     folderPath);
+            return ITIDY_WRITE_NONE;
+        }
+
+        log_error(LOG_GUI,
+                  "SaveFolderSettings: cannot inspect geometry icon %s "
+                  "(error %ld)\n",
+                  folderPathWithInfo, icon_lock_error);
+        return ITIDY_WRITE_FAILED;
+    }
+    UnLock(icon_lock);
+
+    if (!itidy_protected_prepare_path(folderPathWithInfo))
+        return ITIDY_WRITE_NONE;
 
     /* Temporarily enable write and delete permissions if they are disabled,
        so the icon can be updated. */
     is_write_protected = GetWriteProtection(folderPath);
     if (is_write_protected)
+    {
         SetWriteProtection(folderPath, 0);
+        if (GetWriteProtection(folderPath))
+            goto cleanup;
+    }
 
     is_delete_protected = GetDeleteProtection(folderPath);
     if (is_delete_protected)
+    {
         SetDeleteProtection(folderPath, 0);
-
-    strcpy(folderPathWithInfo, folderPath);
-    strcat(folderPathWithInfo, ".info");
+        if (GetDeleteProtection(folderPath))
+            goto cleanup;
+    }
 
     is_write_protected_icon = GetWriteProtection(folderPathWithInfo);
-    if (is_write_protected_icon)
+    if (is_write_protected_icon &&
+    !itidy_protected_backup_active())
+    {
         SetWriteProtection(folderPathWithInfo, 0);
+        if (GetWriteProtection(folderPathWithInfo))
+            goto cleanup;
+    }
 
     is_delete_protected_icon = GetDeleteProtection(folderPathWithInfo);
-    if (is_delete_protected_icon)
+    if (is_delete_protected_icon &&
+        !itidy_protected_backup_active())
+    {
         SetDeleteProtection(folderPathWithInfo, 0);
+        if (GetDeleteProtection(folderPathWithInfo))
+            goto cleanup;
+    }
 
     
 
@@ -462,15 +615,6 @@ iTidy_WriteOutcome SaveFolderSettings(const char *folderPath,
 #endif
         // return;
     }
-    strcpy(diskInfoPath, folderPath);
-
-    // Check if folder path ends with a colon
-    folderPathLen = strlen(diskInfoPath);
-    if (folderPathLen > 0 && diskInfoPath[folderPathLen - 1] == ':')
-    {
-        strcat(diskInfoPath, "Disk");
-    }
-
     diskObject = GetDiskObject(diskInfoPath);
     if (diskObject == NULL)
     {
@@ -502,9 +646,19 @@ iTidy_WriteOutcome SaveFolderSettings(const char *folderPath,
         drawerData->dd_NewWindow.Height = newFolderInfo->height;
 
         // Save the modified disk.info back to disk
-        if (!PutDiskObject(diskInfoPath, diskObject))
+#ifdef ITIDY_TEST_FAULTS
+        if (itidy_test_folder_write_fault(folderPathWithInfo, &outcome))
         {
-            outcome = ITIDY_WRITE_UNKNOWN;
+            Printf("Faulted save for folder info: %s\n",
+                   (ULONG)folderPathWithInfo);
+        }
+        else
+#endif
+        if (!itidy_protected_write_disk_object(
+                diskInfoPath, diskObject, NULL, &outcome))
+        {
+            if (outcome == ITIDY_WRITE_NONE)
+                outcome = ITIDY_WRITE_FAILED;
             Printf("Failed to save modified info for folder: %s\n", (ULONG)diskInfoPath);
 #ifdef DEBUG
             append_to_log("FAILED to Save folder settings for %s\n", diskInfoPath);
@@ -512,7 +666,6 @@ iTidy_WriteOutcome SaveFolderSettings(const char *folderPath,
         }
         else
         {
-            outcome = ITIDY_WRITE_YES;
 #ifdef DEBUG
             append_to_log("Saved folder settings ok for %s\n", diskInfoPath);
 #endif
@@ -602,16 +755,27 @@ cleanup:
         SetWriteProtection(folderPathWithInfo, 1);
     if (is_delete_protected_icon)
         SetDeleteProtection(folderPathWithInfo, 1);
+    if (is_write_protected &&
+        !GetWriteProtection(folderPath))
+        outcome = ITIDY_WRITE_FAILED;
+    if (is_delete_protected &&
+        !GetDeleteProtection(folderPath))
+        outcome = ITIDY_WRITE_FAILED;
+    if (is_write_protected_icon &&
+        !GetWriteProtection(folderPathWithInfo))
+        outcome = ITIDY_WRITE_FAILED;
+    if (is_delete_protected_icon &&
+        !GetDeleteProtection(folderPathWithInfo))
+        outcome = ITIDY_WRITE_FAILED;
 
     return outcome;
 }
 
 BOOL GetFolderWindowSettings(const char *folderPath, folderWindowSize *folderInfo, UWORD *viewMode)
 {
-    char diskInfoPath[256];
+    char diskInfoPath[ITIDY_PATH_CAPACITY];
     struct DiskObject *diskObject;
     struct DrawerData *drawerData;
-    int folderPathLen;
     BOOL result = FALSE;
 
     if (!folderPath || !folderInfo) {
@@ -629,13 +793,13 @@ BOOL GetFolderWindowSettings(const char *folderPath, folderWindowSize *folderInf
 
     log_info(LOG_BACKUP, "Reading folder window settings for: %s", folderPath);
 
-    strcpy(diskInfoPath, folderPath);
-
-    /* Check if folder path ends with a colon (root directory) */
-    folderPathLen = strlen(diskInfoPath);
-    if (folderPathLen > 0 && diskInfoPath[folderPathLen - 1] == ':')
+    if (!itidy_build_disk_object_path(folderPath, diskInfoPath,
+                                      sizeof(diskInfoPath)))
     {
-        strcat(diskInfoPath, "Disk");
+        log_error(LOG_GUI,
+                  "GetFolderWindowSettings: geometry path too long for %s\n",
+                  folderPath);
+        return FALSE;
     }
 
     diskObject = GetDiskObject(diskInfoPath);

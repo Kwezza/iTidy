@@ -1,0 +1,53 @@
+.KEY EXE/A,DRAWER/A
+.BRA {
+.KET }
+
+FAILAT 100
+DELETE T:iTidy-guard-present-result.txt T:iTidy-guard-absent-result.txt QUIET
+DELETE T:iTidy-guard-present-ready.txt T:iTidy-guard-absent-ready.txt QUIET
+
+ECHO "Publication guard: occupied destination"
+Run >NIL: "{EXE}" HOLD_PRESENT "{DRAWER}" ITIDY_DISPOSABLE
+Wait 2
+IF NOT EXISTS T:iTidy-guard-present-ready.txt
+    ECHO "ERROR: present guard did not become ready"
+    QUIT 24
+ENDIF
+"{EXE}" COMPETE_PRESENT "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-compete-present.txt
+IF WARN
+    TYPE T:iTidy-compete-present.txt
+    ECHO "ERROR: occupied destination was not guarded"
+    QUIT 20
+ENDIF
+Wait 12
+TYPE T:iTidy-compete-present.txt
+TYPE T:iTidy-guard-present-result.txt
+SEARCH T:iTidy-guard-present-result.txt "GUARD_PRESENT FAILED" >NIL:
+IF WARN
+    QUIT 21
+ENDIF
+
+ECHO "Publication guard: absent destination"
+Run >NIL: "{EXE}" HOLD_ABSENT "{DRAWER}" ITIDY_DISPOSABLE
+Wait 2
+IF NOT EXISTS T:iTidy-guard-absent-ready.txt
+    ECHO "ERROR: absent guard did not become ready"
+    QUIT 25
+ENDIF
+"{EXE}" COMPETE_ABSENT "{DRAWER}" ITIDY_DISPOSABLE >T:iTidy-compete-absent.txt
+IF WARN
+ELSE
+    TYPE T:iTidy-compete-absent.txt
+    ECHO "ERROR: absent-destination competitor did not publish"
+    QUIT 22
+ENDIF
+Wait 12
+TYPE T:iTidy-compete-absent.txt
+TYPE T:iTidy-guard-absent-result.txt
+SEARCH T:iTidy-guard-absent-result.txt "GUARD_ABSENT CONFLICT" >NIL:
+IF WARN
+    QUIT 23
+ENDIF
+
+ECHO "Publication guard limitations confirmed"
+QUIT 0
